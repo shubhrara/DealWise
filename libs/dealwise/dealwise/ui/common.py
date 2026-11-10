@@ -68,3 +68,12 @@ def clicked_ref(table, evt) -> str | None:
         return ref or None
     except (IndexError, TypeError, AttributeError, KeyError, ValueError):
         return None
+
+
+def selection_is_current(selected_id: str | None, visible_ids) -> bool:
+    """A selected record stays selected only while it is still in the visible result set.
+
+    Used after every list refresh (filter, delete, merge, sign-in/out) so a panel never keeps
+    showing a record that is filtered out, deleted, or belongs to a previous user.
+    """
+    return bool(selected_id) and selected_id in set(visible_ids)

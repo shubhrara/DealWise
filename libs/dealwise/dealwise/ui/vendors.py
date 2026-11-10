@@ -2,10 +2,10 @@ import gradio as gr
 from dealwise.constants import ROLE_HISTORICAL
 from dealwise.db import get_engine
 from dealwise.security.context import Unauthenticated
-from dealwise.services import ContractFilters, ContractService, VendorService
+from dealwise.services import ContractFilters, ContractService, NotFound, VendorService
 from ktem.app import BasePage
 
-from .common import SIGN_IN_MSG, clicked_ref, fmt_date, get_ctx, table_rows, warn
+from .common import SIGN_IN_MSG, clicked_ref, fmt_date, get_ctx, selection_is_current, table_rows, warn
 from .render import money
 
 HEADERS = ["Ref", "Vendor", "Contracts", "Also known as", "Website"]
@@ -59,40 +59,59 @@ class VendorsPage(BasePage):
     def _vs(self, user_id):
         return VendorService(get_engine(), get_ctx(self._app, user_id))
 
-    def refresh(self, user_id, search):
+    # detail panel outputs, in this order: group, selected id, heading, name, website, aliases, notes, contracts
+    def _detail_cleared(self) -> list:
+        return [gr.update(visible=False), None, "", "", "", "", "", table_rows([], 5)]
+
+    def _detail_for(self, ctx, vid):
+        """Detail panel values for one vendor, or None if it is gone / not visible to ``ctx``."""
         try:
-            vs = self._vs(user_id)
+            s = VendorService(get_engine(), ctx).get(vid)
+        except NotFound:
+            return None
+        cs = ContractService(get_engine(), ctx).list(ContractFilters(vendor_id=vid), view="all", sort="title")
+        rows = [[v.c.title, v.lifecycle, v.effective_status, money(v.effective_value, v.effective_currency),
+                 fmt_date(v.effective_end_date)] for v in cs]
+        return [gr.update(visible=True), vid, f"### {s.name}", s.name, s.website or "",
+                ", ".join(s.aliases), s.notes or "", table_rows(rows, 5)]
+
+    def refresh(self, user_id, search, selected=None):
+        """Reload the vendor list AND reconcile the detail panel with it."""
+        blank = table_rows([], len(HEADERS))
+        try:
+            ctx = get_ctx(self._app, user_id)
+            vs = VendorService(get_engine(), ctx)
             items = vs.list(search or "")
             allv = vs.list()
         except Unauthenticated:
-            return table_rows([], len(HEADERS)), {}, SIGN_IN_MSG, gr.update(), gr.update()
+            return (blank, {}, SIGN_IN_MSG, gr.update(), gr.update(), *self._detail_cleared())
         except Exception as exc:
             warn(exc)
-            return table_rows([], len(HEADERS)), {}, "", gr.update(), gr.update()
+            return (blank, {}, "", gr.update(), gr.update(), *self._detail_cleared())
         rows, mapping = [], {}
         for s in items:
             mapping[s.id[:8]] = s.id
             rows.append([s.id[:8], s.name, str(s.contract_count), ", ".join(s.aliases), s.website or ""])
         choices = [(s.name, s.id) for s in allv]
-        info = f"{len(rows)} vendor(s). Click a row to edit it." if rows else "No vendors yet. They are created when you add contracts, or you can add one below."
-        return table_rows(rows, len(HEADERS)), mapping, info, gr.update(choices=choices), gr.update(choices=choices)
+        info = f"{len(rows)} vendor(s). Click a row to edit it." if rows else (
+            "No vendors match." if (search or "").strip() else
+            "No vendors yet. They are created when you add contracts, or you can add one below.")
+        detail = None
+        if selection_is_current(selected, (s.id for s in items)):
+            detail = self._detail_for(ctx, selected)  # re-read so renames/saves show up
+        return (table_rows(rows, len(HEADERS)), mapping, info, gr.update(choices=choices),
+                gr.update(choices=choices), *(detail or self._detail_cleared()))
 
     def open_detail(self, evt: gr.SelectData, table, mapping, user_id):
-        blank = [gr.update(visible=False), None, "", "", "", "", "", table_rows([], 5)]
         try:
             vid = (mapping or {}).get(clicked_ref(table, evt))
             if not vid:
-                return blank
-            ctx = get_ctx(self._app, user_id)
-            s = VendorService(get_engine(), ctx).get(vid)
-            cs = ContractService(get_engine(), ctx).list(ContractFilters(vendor_id=vid), view="all", sort="title")
+                return self._detail_cleared()
+            detail = self._detail_for(get_ctx(self._app, user_id), vid)
         except Exception as exc:
             warn(exc)
-            return blank
-        rows = [[v.c.title, v.lifecycle, v.effective_status, money(v.effective_value, v.effective_currency),
-                 fmt_date(v.effective_end_date)] for v in cs]
-        return [gr.update(visible=True), vid, f"### {s.name}", s.name, s.website or "",
-                ", ".join(s.aliases), s.notes or "", table_rows(rows, 5)]
+            return self._detail_cleared()
+        return detail or self._detail_cleared()
 
     def save(self, user_id, vid, name, website, aliases, notes):
         try:
@@ -123,23 +142,28 @@ class VendorsPage(BasePage):
         except Exception as exc:
             warn(exc)
 
+    def _detail_outputs(self):
+        return [self.detail, self.selected, self.head, self.name, self.website, self.aliases,
+                self.notes, self.contracts]
+
+    def _refresh_outputs(self):
+        return [self.table, self.rows_state, self.info, self.merge_src, self.merge_tgt,
+                *self._detail_outputs()]
+
     def on_subscribe_public_events(self):
-        d = {"fn": self.refresh, "inputs": [self._app.user_id, self.search],
-             "outputs": [self.table, self.rows_state, self.info, self.merge_src, self.merge_tgt],
-             "show_progress": "hidden"}
+        d = {"fn": self.refresh, "inputs": [self._app.user_id, self.search, self.selected],
+             "outputs": self._refresh_outputs(), "show_progress": "hidden"}
         self._app.subscribe_event("onSignIn", d)
         self._app.subscribe_event("onSignOut", d)
 
     def on_register_events(self):
-        args = dict(fn=self.refresh, inputs=[self._app.user_id, self.search],
-                    outputs=[self.table, self.rows_state, self.info, self.merge_src, self.merge_tgt],
-                    show_progress="hidden")
+        args = dict(fn=self.refresh, inputs=[self._app.user_id, self.search, self.selected],
+                    outputs=self._refresh_outputs(), show_progress="hidden")
         self.btn_refresh.click(**args)
         self.search.submit(**args)
         self.tab.select(**args)
         self.table.select(self.open_detail, inputs=[self.table, self.rows_state, self._app.user_id],
-                          outputs=[self.detail, self.selected, self.head, self.name, self.website,
-                                   self.aliases, self.notes, self.contracts], show_progress="hidden")
+                          outputs=self._detail_outputs(), show_progress="hidden")
         self.btn_save.click(self.save, inputs=[self._app.user_id, self.selected, self.name, self.website,
                                                self.aliases, self.notes], outputs=None).then(**args)
         self.btn_add.click(self.add, inputs=[self._app.user_id, self.new_name, self.new_site, self.new_force],
