@@ -1,4 +1,12 @@
 import itertools
+import sys
+from pathlib import Path
+
+# UI tests import ktem, which reads the repository's flowsettings.py. theflow finds it via the
+# working directory or sys.path, so make the tests independent of where pytest is started from.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if (_REPO_ROOT / "flowsettings.py").exists() and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import pytest
 from dealwise.db import init_db

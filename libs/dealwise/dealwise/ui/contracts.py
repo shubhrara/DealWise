@@ -12,7 +12,9 @@ from dealwise.services.contracts import parse_date
 from dealwise.services.errors import DealWiseError
 from ktem.app import BasePage
 
-from .common import SIGN_IN_MSG, clicked_ref, fmt_date, get_ctx, table_rows, usernames, warn
+from .common import (
+    SIGN_IN_MSG, clicked_ref, fmt_date, get_ctx, selection_is_current, table_rows, usernames, warn,
+)
 from .render import money
 
 LIST_HEADERS = ["Ref", "Title", "Vendor", "Category", "Status", "Value", "Expires", "Lifecycle", "Access"]
@@ -30,6 +32,10 @@ VIS_CHOICES = [("Everyone in the organisation", "organization"), ("Only me (and 
 FORM_FIELDS = ["title", "vendor", "force_new", "client", "category", "department", "status",
                "value", "currency", "signed", "start", "end", "auto_renews", "notice_days",
                "visibility", "payment_terms", "notes", "effective_from", "effective_to"]
+
+
+# group, selected id, heading + form fields + lineage, relation, parent, save, delete, download, active
+N_DETAIL_OUTPUTS = 3 + len(FORM_FIELDS) + 7
 
 
 def build_form():
@@ -171,7 +177,15 @@ class ContractsPage(BasePage):
         return [d[k] for k in FORM_FIELDS]
 
     # -------------------------------------------------------- listing --
-    def list_contracts(self, user_id, search, vendor, category, department, status, expiring, view, sort):
+    def _detail_cleared(self) -> list:
+        """Reset the WHOLE detail panel (form values, lineage, download link), not just hide it."""
+        defaults = {"status": "active", "visibility": "organization", "force_new": False, "auto_renews": False}
+        form = [defaults.get(k, "") for k in FORM_FIELDS]
+        return [gr.update(visible=False), None, "", *form, "", gr.update(value="original", interactive=False),
+                gr.update(choices=[], value=None, interactive=False), gr.update(interactive=False),
+                gr.update(interactive=False), gr.update(value=None, visible=False), ""]
+
+    def list_contracts(self, user_id, search, vendor, category, department, status, expiring, view, sort, selected=None):
         empty = (table_rows([], len(LIST_HEADERS)), {}, "", gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), gr.update())
         try:
             svc = self._svc(user_id)
@@ -185,10 +199,10 @@ class ContractsPage(BasePage):
             views = svc.list(flt, view=VIEWS.get(view, "current"), sort=SORTS.get(sort, "updated"))
             vendors, facets, parents = self._choices(svc)
         except Unauthenticated:
-            return (table_rows([], len(LIST_HEADERS)), {}, SIGN_IN_MSG) + empty[3:]
+            return (table_rows([], len(LIST_HEADERS)), {}, SIGN_IN_MSG) + empty[3:] + tuple(self._detail_cleared())
         except Exception as exc:
             warn(exc)
-            return empty
+            return empty + tuple(self._detail_cleared())
         rows, mapping = [], {}
         for v in views:
             c = v.c
@@ -204,7 +218,10 @@ class ContractsPage(BasePage):
             "No contracts match. Add one in the 'Add contract' tab, or clear the filters.")
         vendor_choices = [("All vendors", "")] + [(f"{s.name} ({s.contract_count})", s.id) for s in vendors]
         names = [s.name for s in vendors]
-        return self._pack(table_rows(rows, len(LIST_HEADERS)), mapping, info, vendor_choices, facets, names, parents)
+        packed = self._pack(table_rows(rows, len(LIST_HEADERS)), mapping, info, vendor_choices, facets, names, parents)
+        if selection_is_current(selected, (v.id for v in views)):
+            return packed + tuple(gr.update() for _ in range(N_DETAIL_OUTPUTS))  # still valid: leave edits alone
+        return packed + tuple(self._detail_cleared())
 
     def _pack(self, rows, mapping, info, vendor_choices, facets, names, parents):
         return (
@@ -363,12 +380,12 @@ class ContractsPage(BasePage):
 
     def _filter_inputs(self):
         return [self._app.user_id, self.f_search, self.f_vendor, self.f_category, self.f_department,
-                self.f_status, self.f_expiring, self.f_view, self.f_sort]
+                self.f_status, self.f_expiring, self.f_view, self.f_sort, self.selected_id]
 
     def _list_outputs(self):
         return [self.table, self.rows_state, self.list_info, self.f_vendor, self.f_category,
                 self.f_department, self.edit_form["vendor"], self.add_form["vendor"],
-                self.add_form["category"], self.add_form["department"]]
+                self.add_form["category"], self.add_form["department"], *self.detail_outputs()]
 
     def _refresh_def(self):
         return {"fn": self.list_contracts, "inputs": self._filter_inputs(),
