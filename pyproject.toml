@@ -19,7 +19,8 @@ requires-python = ">= 3.10"
 description = "Kotaemon App"
 dependencies = [
     "kotaemon[all]",
-    "ktem"
+    "ktem",
+    "dealwise"
 ]
 authors = [
     { name = "@trducng", email = "john@cinnamon.is" },
@@ -35,10 +36,11 @@ classifiers = [
 [tool.uv.sources]
 kotaemon = { workspace = true }
 ktem = { workspace = true }
+dealwise = { workspace = true }
 
 # uv workspace configuration
 [tool.uv.workspace]
-members = ["libs/kotaemon", "libs/ktem"]
+members = ["libs/kotaemon", "libs/ktem", "libs/dealwise"]
 
 [dependency-groups]
 dev = [

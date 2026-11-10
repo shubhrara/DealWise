@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -234,6 +235,7 @@ def test_db_unique_constraint_backs_up_duplicate_detection(svc_for, bob, engine,
 
 
 # ============================ download authorisation ===========================
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes are not meaningful on Windows (NTFS ACLs apply)")
 def test_download_copy_is_owner_only_and_audited(svc_for, bob, add, tmp_path):
     v = add(svc_for(bob), "a", "V")
     out = svc_for(bob).export_file(v.id, tmp_path)
