@@ -22,6 +22,11 @@ def require_strong_admin() -> bool:
     return config("DEALWISE_REQUIRE_STRONG_ADMIN", default=False, cast=bool)
 
 
+def legacy_workspace_enabled() -> bool:
+    """Show the inherited Kotaemon Chat/Files tabs (shared index, no DealWise visibility rules)."""
+    return config("DEALWISE_LEGACY_WORKSPACE", default=False, cast=bool)
+
+
 def enabled() -> bool:
     return config("DEALWISE_ENABLED", default=True, cast=bool)
 

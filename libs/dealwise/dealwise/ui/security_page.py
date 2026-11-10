@@ -81,6 +81,8 @@ class SecurityPage(BasePage):
                 "<li>Only a contract's owner or an administrator can edit or delete it.</li>"
                 "<li>Original files are stored outside any web-served folder; downloads are re-checked "
                 "against your permissions and every download is recorded in the audit log.</li>"
+                f"<li>The inherited Kotaemon Chat/Files workspace is <b>{'ENABLED' if config.legacy_workspace_enabled() else 'disabled'}</b>. "
+                "DealWise contracts are never written to its shared index.</li>"
                 "<li>Passwords use salted PBKDF2; repeated failed sign-ins are temporarily locked out.</li>"
                 "<li>Logs record ids and field names only, never contract text; secrets are masked.</li></ul>"
             )
@@ -92,6 +94,11 @@ class SecurityPage(BasePage):
                     warnings.append("The administrator account still uses the default password. Change it in Settings now.")
                 if getattr(settings, "KH_GRADIO_SHARE", False):
                     warnings.append("KH_GRADIO_SHARE is on: the app is exposed through a public Gradio link.")
+                if config.legacy_workspace_enabled():
+                    warnings.append(
+                        "DEALWISE_LEGACY_WORKSPACE is on: the inherited Chat/Files tabs use a shared index "
+                        "that does NOT enforce DealWise contract visibility. Never upload restricted contracts there."
+                    )
                 if config.persist_login():
                     warnings.append("DEALWISE_PERSIST_LOGIN is on: credentials stay in the browser after it closes.")
                 if warnings:
