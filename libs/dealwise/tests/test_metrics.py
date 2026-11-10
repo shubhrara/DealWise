@@ -50,7 +50,7 @@ def test_superseded_not_double_counted(svc_for, engine, bob, root, add):
     s = svc_for(bob)
     o = add(s, "v1", contract_value="100", currency="USD", end_date="2026-01-01")
     add(s, "v2", relation_type="revision", parent_contract_id=o.id, contract_value="150",
-        currency="USD", end_date="2026-01-01")
+        currency="USD", start_date="2024-06-01", end_date="2026-01-01")
     m = dash(engine, bob, root)
     assert m.agreements == 1 and m.value_by_currency == {"USD": Decimal("150.00")}
 

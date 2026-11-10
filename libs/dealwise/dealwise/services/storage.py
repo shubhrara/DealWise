@@ -17,7 +17,19 @@ from pathlib import Path
 from dealwise.constants import ALLOWED_EXTENSIONS
 from dealwise.services.errors import ValidationError
 
-_ZIP_EXT = {".docx", ".xlsx"}
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_MAGIC = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".tif": (b"II*\x00", b"MM\x00*"),
+    ".tiff": (b"II*\x00", b"MM\x00*"),
+    ".doc": (_OLE,),
+    ".xls": (_OLE,),
+}
+_OOXML_DIR = {".docx": "word/", ".xlsx": "xl/"}
+_TEXT_EXT = {".txt", ".md", ".html"}
+_MAX_ZIP_ENTRIES = 20000
 
 
 @dataclass
@@ -26,6 +38,13 @@ class StoredFile:
     file_name: str
     size: int
     sha256: str
+
+
+def display_name(name: str) -> str:
+    """Original file name for display: path stripped, control characters removed."""
+    base = os.path.basename((name or "").replace("\\", "/"))
+    base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip()
+    return base[:200] or "document"
 
 
 def sanitize_filename(name: str) -> str:
@@ -50,6 +69,8 @@ def validate_upload(path: str | Path, original_name: str, max_bytes: int) -> str
             f"File type '{ext or 'unknown'}' is not supported. Allowed: "
             + ", ".join(ALLOWED_EXTENSIONS)
         )
+    if not os.path.isfile(path):
+        raise ValidationError("The upload is not a regular file.")
     size = os.path.getsize(path)
     if size == 0:
         raise ValidationError("The file is empty.")
@@ -58,11 +79,25 @@ def validate_upload(path: str | Path, original_name: str, max_bytes: int) -> str
             f"The file is larger than the {max_bytes // (1024 * 1024)} MB upload limit."
         )
     with open(path, "rb") as fi:
-        head = fi.read(1024)
-    if ext == ".pdf" and b"%PDF" not in head:
+        head = fi.read(8192)
+    if ext == ".pdf" and b"%PDF" not in head[:1024]:
         raise ValidationError("The file does not look like a valid PDF.")
-    if ext in _ZIP_EXT and not zipfile.is_zipfile(path):
-        raise ValidationError(f"The file does not look like a valid {ext} document.")
+    if ext in _MAGIC and not any(head.startswith(m) for m in _MAGIC[ext]):
+        raise ValidationError(f"The file content does not match its {ext} extension.")
+    if ext in _OOXML_DIR:
+        try:
+            with zipfile.ZipFile(path) as z:
+                names = z.namelist()
+        except zipfile.BadZipFile:
+            raise ValidationError(f"The file does not look like a valid {ext} document.")
+        if (
+            len(names) > _MAX_ZIP_ENTRIES
+            or "[Content_Types].xml" not in names
+            or not any(n.startswith(_OOXML_DIR[ext]) for n in names)
+        ):
+            raise ValidationError(f"The file does not look like a valid {ext} document.")
+    if ext in _TEXT_EXT and b"\x00" in head:
+        raise ValidationError("The file is not a text document.")
     return ext
 
 
@@ -77,7 +112,7 @@ def save_file(
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(src_path, dest)
     os.chmod(dest, 0o600)
-    return StoredFile(rel.as_posix(), safe, dest.stat().st_size, sha256)
+    return StoredFile(rel.as_posix(), display_name(original_name), dest.stat().st_size, sha256)
 
 
 def resolve_path(root: Path, rel_path: str) -> Path:

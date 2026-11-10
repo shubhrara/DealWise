@@ -1,5 +1,8 @@
 """Runtime configuration, read from environment variables (never hard-coded)."""
 
+import os
+import tempfile
+import time
 from pathlib import Path
 
 from decouple import config
@@ -32,3 +35,36 @@ def storage_root(base: str | Path | None = None) -> Path:
     root = Path(base) / "dealwise"
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+DOWNLOAD_TTL_SECONDS = 3600
+
+
+def download_dir() -> Path:
+    """Folder for authorised download copies.
+
+    It lives INSIDE Gradio's cache directory on purpose: Gradio does not make a second
+    copy of files already in its cache, so this folder holds the only plaintext copy and
+    ``purge_downloads`` can remove it. (If GRADIO_TEMP_DIR is unset, Gradio's default
+    cache is ``<system temp>/gradio``.)
+    """
+    base = os.environ.get("GRADIO_TEMP_DIR") or str(Path(tempfile.gettempdir()) / "gradio")
+    d = Path(base) / "dealwise_downloads"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def purge_downloads(max_age: int = DOWNLOAD_TTL_SECONDS) -> int:
+    """Delete download copies older than ``max_age`` seconds. Returns files removed."""
+    removed = 0
+    cutoff = time.time() - max_age
+    for p in download_dir().rglob("*"):
+        try:
+            if p.is_file() and p.stat().st_mtime < cutoff:
+                p.unlink()
+                removed += 1
+            elif p.is_dir() and not any(p.iterdir()):
+                p.rmdir()
+        except OSError:
+            pass
+    return removed

@@ -5,7 +5,7 @@ from dealwise.security.context import Unauthenticated
 from dealwise.services import ContractFilters, ContractService, VendorService
 from ktem.app import BasePage
 
-from .common import SIGN_IN_MSG, fmt_date, get_ctx, warn
+from .common import SIGN_IN_MSG, clicked_ref, fmt_date, get_ctx, table_rows, warn
 from .render import money
 
 HEADERS = ["Ref", "Vendor", "Contracts", "Also known as", "Website"]
@@ -29,8 +29,8 @@ class VendorsPage(BasePage):
             self.search = gr.Textbox(label="Search vendors", scale=3)
             self.btn_refresh = gr.Button("Refresh", scale=0)
         self.info = gr.Markdown("")
-        self.table = gr.Dataframe(headers=HEADERS, datatype=["str"] * len(HEADERS), interactive=False,
-                                  wrap=True, col_count=(len(HEADERS), "fixed"))
+        self.table = gr.Dataframe(headers=HEADERS, interactive=False, wrap=True,
+                                  column_widths=["8%", "30%", "10%", "32%", "20%"], elem_classes="dw-table")
         with gr.Group(visible=False) as self.detail:
             self.head = gr.Markdown("")
             self.name = gr.Textbox(label="Vendor name")
@@ -41,8 +41,7 @@ class VendorsPage(BasePage):
             self.btn_save = gr.Button("Save vendor", variant="primary")
             gr.Markdown("**Contracts with this vendor** (only those you have access to)")
             self.contracts = gr.Dataframe(headers=["Title", "Lifecycle", "Status", "Value", "Expires"],
-                                          datatype=["str"] * 5, interactive=False, wrap=True,
-                                          col_count=(5, "fixed"))
+                                          interactive=False, wrap=True, elem_classes="dw-table")
             gr.Markdown("Vendor performance is derived only from outcomes recorded against contracts; "
                         "none is inferred from contract text.")
         with gr.Accordion("Add a vendor", open=False):
@@ -66,23 +65,22 @@ class VendorsPage(BasePage):
             items = vs.list(search or "")
             allv = vs.list()
         except Unauthenticated:
-            return [], {}, SIGN_IN_MSG, gr.update(), gr.update()
+            return table_rows([], len(HEADERS)), {}, SIGN_IN_MSG, gr.update(), gr.update()
         except Exception as exc:
             warn(exc)
-            return [], {}, "", gr.update(), gr.update()
+            return table_rows([], len(HEADERS)), {}, "", gr.update(), gr.update()
         rows, mapping = [], {}
-        for i, s in enumerate(items):
-            mapping[str(i)] = s.id
+        for s in items:
+            mapping[s.id[:8]] = s.id
             rows.append([s.id[:8], s.name, str(s.contract_count), ", ".join(s.aliases), s.website or ""])
         choices = [(s.name, s.id) for s in allv]
         info = f"{len(rows)} vendor(s). Click a row to edit it." if rows else "No vendors yet. They are created when you add contracts, or you can add one below."
-        return rows, mapping, info, gr.update(choices=choices), gr.update(choices=choices)
+        return table_rows(rows, len(HEADERS)), mapping, info, gr.update(choices=choices), gr.update(choices=choices)
 
-    def open_detail(self, evt: gr.SelectData, mapping, user_id):
-        blank = [gr.update(visible=False), None, "", "", "", "", "", []]
+    def open_detail(self, evt: gr.SelectData, table, mapping, user_id):
+        blank = [gr.update(visible=False), None, "", "", "", "", "", table_rows([], 5)]
         try:
-            row_index = evt.index[0] if isinstance(evt.index, (tuple, list)) else evt.index
-            vid = (mapping or {}).get(str(row_index))
+            vid = (mapping or {}).get(clicked_ref(table, evt))
             if not vid:
                 return blank
             ctx = get_ctx(self._app, user_id)
@@ -94,7 +92,7 @@ class VendorsPage(BasePage):
         rows = [[v.c.title, v.lifecycle, v.effective_status, money(v.effective_value, v.effective_currency),
                  fmt_date(v.effective_end_date)] for v in cs]
         return [gr.update(visible=True), vid, f"### {s.name}", s.name, s.website or "",
-                ", ".join(s.aliases), s.notes or "", rows]
+                ", ".join(s.aliases), s.notes or "", table_rows(rows, 5)]
 
     def save(self, user_id, vid, name, website, aliases, notes):
         try:
@@ -139,7 +137,7 @@ class VendorsPage(BasePage):
         self.btn_refresh.click(**args)
         self.search.submit(**args)
         self.tab.select(**args)
-        self.table.select(self.open_detail, inputs=[self.rows_state, self._app.user_id],
+        self.table.select(self.open_detail, inputs=[self.table, self.rows_state, self._app.user_id],
                           outputs=[self.detail, self.selected, self.head, self.name, self.website,
                                    self.aliases, self.notes, self.contracts], show_progress="hidden")
         self.btn_save.click(self.save, inputs=[self._app.user_id, self.selected, self.name, self.website,

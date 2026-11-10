@@ -204,6 +204,22 @@ class VendorService:
                 ).first()
                 if clash:
                     raise Conflict("Another vendor already uses that name. Use merge instead.")
+                alias_clash = session.exec(
+                    select(VendorAlias).where(
+                        VendorAlias.org_id == v.org_id,
+                        VendorAlias.normalized_alias == norm,
+                        VendorAlias.vendor_id != v.id,
+                    )
+                ).first()
+                if alias_clash:
+                    raise Conflict("That name is an alias of another vendor. Use merge instead.")
+                for own in session.exec(
+                    select(VendorAlias).where(
+                        VendorAlias.vendor_id == v.id, VendorAlias.normalized_alias == norm
+                    )
+                ).all():  # renaming a vendor to one of its own aliases: the alias becomes the name
+                    session.delete(own)
+                session.flush()
                 old = v.name
                 v.name, v.normalized_name = name.strip(), norm
                 if normalize_name(old) != norm:  # keep the previous name as an alias
@@ -266,7 +282,9 @@ class VendorService:
             src = self._get(session, source_id)
             tgt = self._get(session, target_id)
             moved = 0
-            for c in session.exec(select(Contract).where(Contract.vendor_id == src.id)).all():
+            for c in session.exec(
+                select(Contract).where(Contract.org_id == src.org_id, Contract.vendor_id == src.id)
+            ).all():
                 c.vendor_id = tgt.id
                 c.updated_at = utcnow()
                 moved += 1
@@ -277,10 +295,14 @@ class VendorService:
             src_name_id = src.id
             session.delete(src)
             session.flush()
+            skipped = 0
             for n in names:
-                self._set_alias(session, tgt, n)
+                try:
+                    self._set_alias(session, tgt, n)
+                except Conflict:  # alias already claimed elsewhere: keep merging, report it
+                    skipped += 1
             audit(session, self.user, "vendor.merge", "vendor", tgt.id,
-                  {"merged_vendor_id": src_name_id, "contracts_moved": moved})
+                  {"merged_vendor_id": src_name_id, "contracts_moved": moved, "aliases_skipped": skipped})
             session.commit()
             return tgt
 

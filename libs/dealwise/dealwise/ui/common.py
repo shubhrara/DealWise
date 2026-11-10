@@ -35,9 +35,36 @@ def warn(exc: Exception) -> None:
     elif isinstance(exc, Unauthenticated):
         gr.Warning(SIGN_IN_MSG)
     else:
-        log.exception("Unexpected error in DealWise UI callback")
+        log.error("unexpected error: %s", type(exc).__name__)
         gr.Warning("Something went wrong. Check the server log for the error type.")
 
 
 def fmt_date(d) -> str:
     return d.isoformat() if d else ""
+
+
+def table_rows(rows: list, ncols: int) -> list:
+    """Gradio 4's Dataframe frontend crashes on a zero-row table, so an empty result is
+    sent as one blank row (the same convention the upstream Kotaemon tables use)."""
+    return rows if rows else [[""] * ncols]
+
+
+def clicked_ref(table, evt) -> str | None:
+    """Reference (first column) of the row the user clicked.
+
+    Gradio 4.39's ``SelectData`` has no ``row_value``, so the row is looked up in the
+    table's current data. That data is what the browser shows, so this stays correct when
+    the user sorts a column.
+    """
+    try:
+        row = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+        if hasattr(table, "iloc"):  # pandas DataFrame
+            ref = table.iloc[row, 0]
+        else:
+            if isinstance(table, dict):
+                table = table.get("data", [])
+            ref = table[row][0]
+        ref = str(ref).strip()
+        return ref or None
+    except (IndexError, TypeError, AttributeError, KeyError, ValueError):
+        return None

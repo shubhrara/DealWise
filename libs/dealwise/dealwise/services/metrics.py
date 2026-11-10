@@ -41,15 +41,21 @@ class DashboardMetrics:
     deadlines: list[Deadline] = field(default_factory=list)
     recent: list[ContractView] = field(default_factory=list)
     missing_end_date: int = 0
+    scheduled: int = 0  # revisions/renewals/amendments not yet in force (not counted)
+    unapplied_amendments: int = 0  # amendments with no effective date (not applied)
 
 
 def compute_dashboard(engine, user: UserContext, today: date | None = None, storage_root=None) -> DashboardMetrics:
     today = today or date.today()
     svc = ContractService(engine, user, storage_root)
     all_docs = svc.list(role=ROLE_HISTORICAL, view="all", today=today)
-    agreements = [v for v in all_docs if v.c.relation_type != "amendment" and not v.superseded]
+    agreements = [
+        v for v in all_docs if v.c.relation_type != "amendment" and not v.superseded and not v.scheduled
+    ]
 
     m = DashboardMetrics(as_of=today, agreements=len(agreements), documents=len(all_docs))
+    m.scheduled = sum(1 for v in all_docs if v.scheduled)
+    m.unapplied_amendments = sum(len(v.unplaced_amendments) for v in all_docs)
     # vendors that appear on at least one visible *historical* document
     m.vendors = len({v.c.vendor_id for v in all_docs if v.c.vendor_id})
     for v in agreements:
