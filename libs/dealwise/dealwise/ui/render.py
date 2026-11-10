@@ -88,6 +88,10 @@ def dashboard_html(m: DashboardMetrics, scope_note: str = "") -> str:
         notes.append(f"{m.agreements_without_value} agreement(s) have no recorded value and are not in the totals.")
     if m.missing_end_date:
         notes.append(f"{m.missing_end_date} agreement(s) have no end date, so they cannot appear in expiry counts.")
+    if m.scheduled:
+        notes.append(f"{m.scheduled} document(s) take effect in the future and are not counted yet.")
+    if m.unapplied_amendments:
+        notes.append(f"{m.unapplied_amendments} amendment(s) have no effective date, so their changes are not applied. Add a date in the Contracts tab.")
     if scope_note:
         notes.append(scope_note)
     notes_html = "".join(f"<li>{e(n)}</li>" for n in notes)

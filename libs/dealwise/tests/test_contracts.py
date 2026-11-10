@@ -210,7 +210,7 @@ def test_lineage_validation(svc_for, bob, carol, add):
 def test_delete_blocked_when_versions_exist_and_relink(svc_for, bob, add):
     svc = svc_for(bob)
     o = add(svc)
-    a = add(svc, "A1", relation_type="amendment", parent_contract_id=o.id)
+    a = add(svc, "A1", relation_type="amendment", parent_contract_id=o.id, signed_date="2024-01-01")
     with pytest.raises(Conflict):
         svc.delete_contract(o.id)
     other = add(svc, "Other", "Other Co")

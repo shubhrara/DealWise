@@ -31,6 +31,7 @@ def run_startup_checks(user_management_enabled: bool) -> None:
     engine = get_engine()
     init_db(engine)
     install_on_root_handlers()
+    config.purge_downloads()
     if not user_management_enabled:
         log.warning(
             "User management is disabled: everyone who can reach this app is treated "

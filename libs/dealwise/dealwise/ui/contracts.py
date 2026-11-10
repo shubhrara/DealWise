@@ -1,23 +1,23 @@
 import os
-import time
 from datetime import date
-from pathlib import Path
 
 import gradio as gr
-from dealwise.constants import RELATION_TYPES, STATUS_SUPERSEDED, STATUSES
+from dealwise import config
+from dealwise.constants import RELATION_TYPES, STATUS_SCHEDULED, STATUS_SUPERSEDED, STATUSES
 from dealwise.db import get_engine
 from dealwise.security.context import Unauthenticated
 from dealwise.services import ContractFilters, ContractService, VendorService
+from dealwise.services import lifecycle as lc
 from dealwise.services.contracts import parse_date
 from dealwise.services.errors import DealWiseError
 from ktem.app import BasePage
 
-from .common import SIGN_IN_MSG, fmt_date, get_ctx, usernames, warn
+from .common import SIGN_IN_MSG, clicked_ref, fmt_date, get_ctx, table_rows, usernames, warn
 from .render import money
 
 LIST_HEADERS = ["Ref", "Title", "Vendor", "Category", "Status", "Value", "Expires", "Lifecycle", "Access"]
 ALL = "All"
-STATUS_CHOICES = [ALL] + list(STATUSES) + [STATUS_SUPERSEDED]
+STATUS_CHOICES = [ALL] + list(STATUSES) + [STATUS_SUPERSEDED, STATUS_SCHEDULED]
 SORTS = {"Recently updated": "updated", "Title": "title", "Vendor": "vendor",
          "Expiry date": "expiry", "Value (highest)": "value"}
 EXPIRING = {"Any time": None, "Within 30 days": 30, "Within 60 days": 60, "Within 90 days": 90}
@@ -30,20 +30,6 @@ VIS_CHOICES = [("Everyone in the organisation", "organization"), ("Only me (and 
 FORM_FIELDS = ["title", "vendor", "force_new", "client", "category", "department", "status",
                "value", "currency", "signed", "start", "end", "auto_renews", "notice_days",
                "visibility", "payment_terms", "notes", "effective_from", "effective_to"]
-
-
-def download_dir() -> Path:
-    base = os.environ.get("GRADIO_TEMP_DIR") or None
-    d = Path(base or "/tmp") / "dealwise_downloads"
-    d.mkdir(parents=True, exist_ok=True)
-    cutoff = time.time() - 3600  # purge old plaintext copies
-    for p in d.rglob("*"):
-        try:
-            if p.is_file() and p.stat().st_mtime < cutoff:
-                p.unlink()
-        except OSError:
-            pass
-    return d
 
 
 def build_form():
@@ -59,11 +45,13 @@ def build_form():
         f["department"] = gr.Dropdown(label="Department", choices=[], allow_custom_value=True)
         f["status"] = gr.Dropdown(label="Status", choices=list(STATUSES), value="active")
     with gr.Row():
-        f["value"] = gr.Textbox(label="Contract value", placeholder="e.g. 125000.00")
+        f["value"] = gr.Textbox(label="Contract value", placeholder="e.g. 125000.00",
+                                info="Amendments: the full REVISED contract value (not the change). Blank = unchanged")
         f["currency"] = gr.Textbox(label="Currency", placeholder="USD, EUR, INR ...", max_lines=1)
         f["signed"] = gr.Textbox(label="Signed date", placeholder="YYYY-MM-DD")
         f["start"] = gr.Textbox(label="Start date", placeholder="YYYY-MM-DD")
-        f["end"] = gr.Textbox(label="End / expiry date", placeholder="YYYY-MM-DD")
+        f["end"] = gr.Textbox(label="End / expiry date", placeholder="YYYY-MM-DD",
+                              info="Amendments: the REVISED contract end date. Blank = unchanged")
     with gr.Row():
         f["auto_renews"] = gr.Checkbox(label="Renews automatically")
         f["notice_days"] = gr.Textbox(label="Renewal notice (days before end)", max_lines=1)
@@ -71,8 +59,12 @@ def build_form():
     f["payment_terms"] = gr.Textbox(label="Payment terms (as entered by you)", lines=2)
     f["notes"] = gr.Textbox(label="Notes", lines=2)
     with gr.Row():
-        f["effective_from"] = gr.Textbox(label="This document governs from", placeholder="defaults to start date")
-        f["effective_to"] = gr.Textbox(label="This document governs until", placeholder="defaults to end date")
+        f["effective_from"] = gr.Textbox(
+            label="In force from", placeholder="YYYY-MM-DD",
+            info="Amendments, renewals, revisions: when they take effect (defaults to signed date for amendments, start date otherwise)")
+        f["effective_to"] = gr.Textbox(
+            label="In force until", placeholder="YYYY-MM-DD",
+            info="Amendments: leave blank if the change is permanent. After this date the amended value/end date no longer apply")
     assert list(f) == FORM_FIELDS, "FORM_FIELDS is out of sync with build_form()"
     return f
 
@@ -117,9 +109,9 @@ class ContractsPage(BasePage):
                     self.f_sort = gr.Dropdown(label="Sort by", choices=list(SORTS), value="Recently updated")
                     self.btn_refresh = gr.Button("Refresh", scale=0, min_width=100)
                 self.list_info = gr.Markdown("")
-                self.table = gr.Dataframe(headers=LIST_HEADERS, datatype=["str"] * len(LIST_HEADERS),
-                                          interactive=False, wrap=True,
-                                          col_count=(len(LIST_HEADERS), "fixed"))
+                self.table = gr.Dataframe(headers=LIST_HEADERS, interactive=False, wrap=True,
+                                          column_widths=["7%", "21%", "16%", "9%", "9%", "12%", "9%", "9%", "8%"],
+                                          elem_classes="dw-table")
                 with gr.Group(visible=False) as self.detail:
                     self.detail_head = gr.Markdown("")
                     self.edit_form = build_form()
@@ -180,7 +172,7 @@ class ContractsPage(BasePage):
 
     # -------------------------------------------------------- listing --
     def list_contracts(self, user_id, search, vendor, category, department, status, expiring, view, sort):
-        empty = ([], {}, "", gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), gr.update())
+        empty = (table_rows([], len(LIST_HEADERS)), {}, "", gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), gr.update())
         try:
             svc = self._svc(user_id)
             flt = ContractFilters(
@@ -193,7 +185,7 @@ class ContractsPage(BasePage):
             views = svc.list(flt, view=VIEWS.get(view, "current"), sort=SORTS.get(sort, "updated"))
             vendors, facets, parents = self._choices(svc)
         except Unauthenticated:
-            return ([], {}, SIGN_IN_MSG) + empty[3:]
+            return (table_rows([], len(LIST_HEADERS)), {}, SIGN_IN_MSG) + empty[3:]
         except Exception as exc:
             warn(exc)
             return empty
@@ -206,13 +198,13 @@ class ContractsPage(BasePage):
                 ref, c.title, v.vendor_name or "", c.category or "", v.effective_status,
                 money(v.effective_value, v.effective_currency),
                 fmt_date(v.effective_end_date), v.lifecycle,
-                "Private" if c.visibility == "private" else "Organisation",
+                "Private" if c.visibility == "private" else "Shared",
             ])
         info = f"{len(rows)} contract(s). Click a row to view or edit it." if rows else (
             "No contracts match. Add one in the 'Add contract' tab, or clear the filters.")
         vendor_choices = [("All vendors", "")] + [(f"{s.name} ({s.contract_count})", s.id) for s in vendors]
         names = [s.name for s in vendors]
-        return self._pack(rows, mapping, info, vendor_choices, facets, names, parents)
+        return self._pack(table_rows(rows, len(LIST_HEADERS)), mapping, info, vendor_choices, facets, names, parents)
 
     def _pack(self, rows, mapping, info, vendor_choices, facets, names, parents):
         return (
@@ -227,12 +219,11 @@ class ContractsPage(BasePage):
         )
 
     # ---------------------------------------------------------- detail --
-    def open_detail(self, evt: gr.SelectData, mapping, user_id):
+    def open_detail(self, evt: gr.SelectData, table, mapping, user_id):
         n_form = len(FORM_FIELDS)
         hidden = [gr.update(visible=False), None, ""] + [gr.update()] * n_form + [gr.update()] * 7
         try:
-            ref = (evt.row_value or [None])[0]
-            cid = (mapping or {}).get(ref)
+            cid = (mapping or {}).get(clicked_ref(table, evt))
             if not cid:
                 return hidden
             svc = self._svc(user_id)
@@ -245,13 +236,23 @@ class ContractsPage(BasePage):
         owner = usernames({v.c.owner_id}).get(v.c.owner_id, "unknown")
         head = f"### {v.c.title}\nOwner: **{owner}**. Status: **{v.effective_status}**. " + (
             "" if v.can_edit else "You can view this contract but only its owner or an administrator can change it.")
-        table = ["| Version | Type | Title | Effective | Value | Ends |", "|---|---|---|---|---|---|"]
+        table = ["| Version | Type | Title | In force from | In force until | Value | Contract end |",
+                 "|---|---|---|---|---|---|---|"]
         for x in lineage:
             mark = " (this)" if x.id == cid else ""
+            amend = x.c.relation_type == "amendment"
+            start, stop = lc.eff_from(x.c), lc.eff_to(x.c)
+            unchanged = "unchanged" if amend else "-"
             table.append(
-                f"| v{x.c.version_number} | {x.lifecycle}{' (superseded)' if x.superseded else ''} | "
-                f"{x.c.title.replace('|', '/')}{mark} | {fmt_date(x.c.effective_from or x.c.start_date) or '-'} | "
-                f"{money(x.c.contract_value, x.c.currency)} | {fmt_date(x.c.end_date) or '-'} |")
+                f"| v{x.c.version_number} | {x.lifecycle}{' (superseded)' if x.superseded else ''}"
+                f"{' (' + x.effective_status + ')' if x.effective_status in ('scheduled', 'expired') and amend else ''} | "
+                f"{x.c.title.replace('|', '/')}{mark} | {fmt_date(start) or 'not set'} | "
+                f"{fmt_date(stop) or ('permanent' if amend else 'open')} | "
+                f"{money(x.c.contract_value, x.c.currency) if x.c.contract_value is not None else unchanged} | "
+                f"{fmt_date(x.c.end_date) or unchanged} |")
+        if any(x.unplaced_amendments for x in lineage):
+            table.append("\n**Warning:** some amendments have no effective date, so their changes are not applied. "
+                         "Open them and set 'In force from' (or a signed date).")
         parent_choices = [p for p in parents if p[1] != cid]
         editable = gr.update(interactive=v.can_edit)
         return [
@@ -292,7 +293,7 @@ class ContractsPage(BasePage):
 
     def download(self, user_id, cid):
         try:
-            path = self._svc(user_id).export_file(cid, download_dir())
+            path = self._svc(user_id).export_file(cid, (config.purge_downloads(), config.download_dir())[1])
             return gr.update(value=str(path), visible=True)
         except Exception as exc:
             warn(exc)
@@ -317,8 +318,15 @@ class ContractsPage(BasePage):
         if av.base is None:
             return "**No active version recorded for that date.** " + " ".join(av.notes)
         lines = [f"On **{d.isoformat()}** the governing document was **{av.base.title}** ({av.base.relation_type} v{av.base.version_number})."]
+        if av.terms is not None:
+            t = av.terms
+            lines.append(f"Terms on that date: value **{money(t.value, t.currency)}**, contract end **{fmt_date(t.end_date) or 'not set'}**.")
         if av.amendments:
-            lines.append("Amendments in force: " + "; ".join(f"{a.title} (from {fmt_date(a.effective_from or a.start_date)})" for a in av.amendments) + ".")
+            lines.append("Amendments in force: " + "; ".join(
+                f"{a.title} (from {fmt_date(lc.eff_from(a))}" + (f", until {fmt_date(a.effective_to)}" if a.effective_to else ", permanent") + ")"
+                for a in av.amendments) + ".")
+        else:
+            lines.append("No amendments were in force on that date.")
         lines += av.notes
         return "\n\n".join(lines)
 
@@ -375,7 +383,7 @@ class ContractsPage(BasePage):
                    self.f_expiring, self.f_view, self.f_sort):
             dd.input(**args)
 
-        self.table.select(self.open_detail, inputs=[self.rows_state, self._app.user_id],
+        self.table.select(self.open_detail, inputs=[self.table, self.rows_state, self._app.user_id],
                           outputs=self.detail_outputs(), show_progress="hidden")
 
         form = list(self.edit_form.values())

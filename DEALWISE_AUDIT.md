@@ -80,12 +80,23 @@ revisions share it).
 | `version_number` | Position within the lineage |
 | `effective_from` / `effective_to` | Period during which *this document* governs (default to start/end date) |
 
-Semantics, documented and unit-tested:
+Semantics (corrected after the Phase 1 review; implemented in `services/lifecycle.py` and
+covered by `tests/test_lifecycle_regression.py`). Two concepts are kept strictly apart:
 
-- A **base document** is `original`, `renewal` or `revision`. Amendments modify a base document.
-- A document is **superseded** when a `revision` names it as parent.
-- **Active version on date D**: among base documents in the lineage with `effective_from ≤ D`, take the one with the latest `effective_from`; it is active if `effective_to` is empty or `≥ D`. Amendments whose own effective window contains D (and that descend from the chosen base) are reported alongside it. If no base qualifies the answer is "no active version" — never a guess.
-- Portfolio counts/values use *current agreements* (base documents that are not superseded). An amendment's value, if given, is the **full revised contract value** and overrides its parent's value from its effective date; if blank, the parent's value stands. Amendments are not counted as separate contracts.
+1. **Validity window**: `effective_from` .. `effective_to`: when a document's changes are in force.
+   * Base documents (`original`, `renewal`, `revision`): defaults to their own term, `start_date` .. `end_date`.
+   * Amendments: defaults to `signed_date` .. open-ended. **An amendment's `end_date` is never its validity end.**
+2. **Revised agreement terms** an amendment states: `contract_value` (the *full revised value*, not a delta) and `end_date` (the *revised contract end*). Blank means "unchanged". They apply only while the amendment is in force; when its window closes, terms fall back to the next applicable layer.
+
+Rules:
+
+* **Layering.** All amendments in force on date D are applied field by field, ordered by (`effective_from`, `version_number`); the latest one stating a field wins. Overlapping windows therefore behave predictably: when the later amendment ends, terms revert to the earlier amendment, not straight to the original.
+* **Amendment of an amendment** applies to the base document at the end of the parent chain.
+* **Supersession is date-aware.** A revision replaces its parent from the revision's own effective date. Before then the parent is current and the revision is *scheduled* (shown, but not counted in agreements, values or deadlines). Any non-original document dated in the future is *scheduled*.
+* **Undated documents are never guessed.** Amendments, revisions and renewals now require an effective date (effective-from, or signed date for amendments / start date otherwise); the service rejects them without one. Legacy undated amendments are not applied, undated revisions do not supersede, and the dashboard and version table report them.
+* **Active version on date D**: the base with the latest effective start on or before D; its governing end is its explicit `effective_to` if set, otherwise the *amended* contract end on D (so an amendment that extends the term keeps the contract active). Amendments in force on D are listed together with the resolved terms on D. If nothing qualifies the answer is "no active version", never a guess.
+* **Portfolio figures** use *current agreements*: base documents not replaced by an effective revision and not scheduled. Amendments are not counted as separate agreements. Renewals are separate agreements (each is its own spending period). Amendments to a superseded document do not carry over to the revision (a revision is a full replacement). The expiring-contracts filter only considers agreements, never amendment rows.
+* **Visibility follows the lineage.** A version attached under a private parent is created private; making a contract private also makes every version linked beneath it private. Re-opening a parent does not automatically re-open its versions.
 
 ### [R2] Centralised vendor management
 
@@ -162,6 +173,8 @@ incomplete, and run instructions.
 | 5 | Upstream `print()` calls log retrieval scopes and citation function output (which can contain contract text) | Medium | Not reached in Phase 1 (no contract text is processed). **Must be resolved before Phase 2** routes contract text through those paths |
 | 6 | Browser loads third-party scripts/fonts (Google Fonts, skypack, jsDelivr, cdnjs) | Low–Medium | DealWise theme uses system fonts (no font request). The scripts used by the PDF viewer / mind-map remain and are disclosed in Security & Privacy |
 | 7 | `KH_GRADIO_SHARE=true` would expose the app on a public tunnel | Medium | Surfaced in Security & Privacy if enabled |
+| 11 | Download copies persisted in Gradio's cache and were only purged lazily; fallback path was POSIX-only | Medium | **Fixed**: copies live inside Gradio's cache (Gradio does not re-copy files already there, verified in its source), are owner-only (0600/0700), purged at start-up and before each download after 1 hour |
+| 12 | Upload validation checked only PDF/zip signatures | Medium | **Fixed**: content must match the extension (PDF, PNG, JPEG, TIFF, legacy Office); `.docx`/`.xlsx` must be real OOXML packages; binary content disguised as text is rejected; non-regular files rejected; duplicate-upload race mapped to a clean error |
 | 9 | No login throttling (unlimited password guesses) | Medium | **Fixed**: in-memory lockout after 5 failures per username (per-process; use SSO or a shared store for multi-replica deployments) |
 | 10 | Start-up makes outbound requests unrelated to contracts (tiktoken vocabulary from `openaipublic.blob.core.windows.net`, a Mistral tokenizer from `huggingface.co`) | Low | Not changed. No contract data is involved. Note for air-gapped installs: pre-seed these caches / set `HF_HUB_OFFLINE=1` |
 | 8 | User identity for authorisation | — | `user_id` is Gradio server-side `State`, set only by the login function; DealWise re-reads the `User` row (admin flag) on **every** request rather than trusting cached flags |
@@ -199,7 +212,7 @@ a forward-column migration helper.
 
 Verification performed:
 
-* 49 DealWise unit tests (authorisation, lifecycle, vendors, metrics, historical/proposal
+* (Superseded by section 11 for the current counts.) 49 DealWise unit tests (authorisation, lifecycle, vendors, metrics, historical/proposal
   separation, redaction, migrations) and 6 password tests; 27 other upstream ktem tests still pass.
   (`ktem_tests/test_qa.py` was already broken upstream: it imports a module that does not exist.)
 * The real app was launched and driven over HTTP with separate admin, standard-user and signed-out
@@ -219,3 +232,36 @@ a different vendor; use admin merge); the throttle and Gradio session state are 
 and metrics are computed in application code, which is fine for thousands of contracts, not millions;
 admins can read private contracts (by design, documented above); the upstream Chat/Files index is not
 subject to DealWise visibility rules.
+
+## 11. Phase 1 independent review: findings and corrections
+
+Findings, each reproduced with a failing test or a real browser before being fixed.
+
+**Lifecycle (13 of 24 new regression tests failed on the original code):**
+
+| # | Bug | Fix |
+|---|---|---|
+| L1 | Expired amendments kept overriding value and end date forever | Amendments apply only while in force; terms revert to the next layer |
+| L2 | An amendment's `end_date` (revised contract end) was used as its validity end (`eff_to` fell back to `end_date`) | Validity and revised terms separated (section 4, [R1]) |
+| L3 | A contract extended by an amendment was reported "ended" in the active-version lookup | Governing end uses the amended end date as of the lookup date |
+| L4 | A revision superseded its parent immediately, even when dated in the future, double-counting or hiding agreements | Date-aware supersession; future documents are "scheduled" and not counted |
+| L5 | Undated amendments were applied by one function and ignored by another | Required at creation; legacy ones reported and never applied |
+| L6 | Amendment rows could appear as "expiring" and showed the revised contract end as their own expiry | Expiring filter restricted to agreements; amendment rows show their in-force end |
+| L7 | Dashboard/list "status" of an amendment came from the revised contract end date | Status uses the amendment's own window |
+
+**Security and integrity:** visibility could leak through versions (L-V1); vendor rename could shadow another vendor's alias (V1); merge aborted on a legacy alias conflict and did not scope by organisation (V2); weaker upload validation (U1); download copies were not owner-only and purged lazily (D1); the credential-storage patch did not purge a persisted password on *write* (C1) and could silently stop applying if upstream changed `main.js` (C2: now raises instead).
+
+**Found only by running a real browser (none were visible to API or handler tests):**
+
+| # | Bug | Fix |
+|---|---|---|
+| B1 | **The whole UI failed to render** ("Loading..." forever): Gradio 4's Dataframe frontend crashes on zero-row tables / fixed column counts | Tables follow upstream's conventions; an empty result is one blank row |
+| B2 | **Every row click in Contracts and Vendors failed**: `SelectData.row_value` does not exist in Gradio 4.39 (upstream's locked version). The Phase 1 handler tests used a fake event with that attribute, which hid it | The clicked row is read from the table data (also correct after sorting); unit-tested |
+| B3 | Phone layout: the contracts table collapsed into unreadable slivers and rendered no rows | Table scrolls inside its own box (min width); deadline rows stack |
+| B4 | Theme still showed upstream green/blue (labels, primary buttons); table text was monospace and wrapped mid-word ("terminate d") | DealWise primary hue, button colours, proportional table font, column widths |
+
+**Verification performed** (see the report for numbers): unit/regression tests; the running app driven over HTTP with three sessions; the same app driven in a real headless Chromium 131 (login, every DealWise tab, add/duplicate/edit/invalid/delete, vendors, security page, tablet and phone widths, dark mode) with screenshots inspected by eye.
+
+**Still not verified:** other browsers (Firefox, Safari), real touch devices, screen readers / accessibility audit, Docker and `scripts/` install paths, anything requiring a live LLM. In the test sandbox the upstream page's third-party scripts (CDN) could not load, so the upstream PDF viewer and mention autocomplete were not exercised.
+
+**Remaining limitations:** see README ("Not implemented yet") and section 10; additionally: contracts owned by a deleted user stay visible only to admins if private (no ownership transfer yet); amendments to renewal terms such as auto-renew notice days are not modelled (only value and end date are layered); SQLite `ALTER TABLE` migrations cannot add CHECK constraints or indexes to existing columns; the redaction filter covers DealWise and root log handlers only, not upstream `print()` calls (to be resolved before Phase 2 routes contract text through them).
