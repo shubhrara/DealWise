@@ -27,6 +27,17 @@ def legacy_workspace_enabled() -> bool:
     return config("DEALWISE_LEGACY_WORKSPACE", default=False, cast=bool)
 
 
+def external_llm_policy() -> str:
+    """What to do when AI-assisted analysis would send contract text to an EXTERNAL provider.
+
+    'confirm' (default): the user must tick an explicit confirmation each time;
+    'deny': external providers are never used (local models only);
+    'allow': no per-run confirmation (for organisations that have approved the provider).
+    """
+    v = config("DEALWISE_EXTERNAL_LLM", default="confirm").strip().lower()
+    return v if v in ("confirm", "deny", "allow") else "confirm"
+
+
 def enabled() -> bool:
     return config("DEALWISE_ENABLED", default=True, cast=bool)
 
