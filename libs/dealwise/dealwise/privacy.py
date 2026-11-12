@@ -94,4 +94,18 @@ DATA_FLOWS = [
         "detail": "Files are stored on this server; metadata is stored in the local database. "
         "No model is called.",
     },
+    {
+        "feature": "Contract Intelligence: extract text, fields (rules), risk screening, questions (extractive)",
+        "phase": "2",
+        "sends_contract_content_to_models": False,
+        "detail": "Runs entirely on this server using rules and local text search. No model is called.",
+    },
+    {
+        "feature": "Contract Intelligence: AI-assisted extraction / AI answers (only if YOU choose AI mode)",
+        "phase": "2",
+        "sends_contract_content_to_models": True,
+        "detail": "Sends the contract's text (or the most relevant passages) to the model configured in Settings. "
+        "For a non-local model you must confirm each time (policy DEALWISE_EXTERNAL_LLM). Replies are "
+        "checked against the document; unverifiable values are never shown as facts.",
+    },
 ]

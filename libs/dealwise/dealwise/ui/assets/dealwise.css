@@ -54,7 +54,7 @@
   border-bottom: 2px solid var(--dw-amber) !important;
   border-radius: 0 !important;
 }
-#dw-overview-tab, #dw-contracts-tab, #dw-vendors-tab, #dw-security-tab {
+#dw-overview-tab, #dw-contracts-tab, #dw-vendors-tab, #dw-intelligence-tab, #dw-security-tab {
   border: none !important;
   max-width: 1280px;
   margin: 0 auto !important;
