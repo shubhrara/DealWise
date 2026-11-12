@@ -1,13 +1,21 @@
 from sqlalchemy import inspect, text
 from sqlmodel import SQLModel
 
-from .models import DW_MODELS, AuditLog, Contract, Vendor, VendorAlias
+from .models import (
+    DW_MODELS, AuditLog, Contract, ContractDocument, DocumentPage, ExtractedField,
+    ExtractionRun, RiskFlag, Vendor, VendorAlias,
+)  # fmt: skip
 
 __all__ = [
     "AuditLog",
     "Contract",
     "Vendor",
     "VendorAlias",
+    "ContractDocument",
+    "DocumentPage",
+    "ExtractionRun",
+    "ExtractedField",
+    "RiskFlag",
     "init_db",
     "ensure_columns",
     "get_engine",
