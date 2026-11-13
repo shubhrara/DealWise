@@ -278,19 +278,37 @@ def contract_type(pages, **_):
 
 
 def vendor(pages, vendor_name: str | None = None, **_):
-    """Vendor is taken from the DealWise record and only reported if the document names it."""
-    if not vendor_name:
-        return []
+    """The vendor on the DealWise record, reported only if the document actually NAMES it.
+
+    Matching uses the FULL name as recorded (e.g. "Northwind Cloud Ltd"), or its name without a
+    trailing legal suffix when that leaves at least two words. A single remaining word is far too
+    generic ("Other Co" -> "other" would match "the other party"), so single-word names must match
+    exactly as written (or in capitals). A false match here would present an unrelated sentence as
+    evidence, so when in doubt this returns nothing.
+    """
     from dealwise.services.vendors import normalize_name
 
-    core = normalize_name(vendor_name)
-    if not core:
+    name = re.sub(r"\s+", " ", (vendor_name or "")).strip()
+    if not name:
         return []
-    pat = re.compile(r"\b" + r"\s+".join(re.escape(w) for w in core.split()) + r"\b", re.I)
+    words = [w for w in re.split(r"\s+", name) if w]
+    core_words = normalize_name(name).split()
+    patterns: list[re.Pattern] = []
+
+    def words_pattern(ws, flags):
+        return re.compile(r"(?<![A-Za-z0-9])" + r"[\s,.-]+".join(re.escape(w.strip(".,")) for w in ws) + r"(?![A-Za-z0-9])", flags)
+
+    if len(words) >= 2:
+        patterns.append(words_pattern(words, re.I))
+        if len(core_words) >= 2 and core_words != [w.lower() for w in words]:
+            patterns.append(words_pattern(core_words, re.I))
+    else:  # one word: exact case as recorded, or ALL CAPS, never a lower-case common word
+        patterns += [words_pattern(words, 0), words_pattern([words[0].upper()], 0)]
     for pg in pages:
-        m = pat.search(pg.text)
-        if m:
-            return [_cand("vendor", vendor_name, pg, pg.text, m.start(), m.end(), 0.7)]
+        for pat in patterns:
+            m = pat.search(pg.text)
+            if m:
+                return [_cand("vendor", vendor_name, pg, pg.text, m.start(), m.end(), 0.7)]
     return []
 
 
