@@ -280,3 +280,44 @@ def test_private_contract_results_are_invisible_to_others(svc_for, intel, bob, c
         with pytest.raises(NotFound, match="Contract not found."):
             call()
     assert intel(admin)[1].list_fields(c.id)  # admins can
+
+
+# ------------------------------------------------------------------ vendor evidence (regression) --
+@pytest.mark.parametrize("vendor,text,expect", [
+    ("Other Co", "Each party shall keep the other party's Confidential Information confidential.", False),  # found via browser review
+    ("Other Co", "This Agreement is between Acme Inc. and Other Co. (the Supplier).", True),
+    ("Northwind Cloud Ltd", "Services are provided by NORTHWIND CLOUD LTD under this Agreement.", True),
+    ("Northwind Cloud Ltd", "Services are provided by Northwind Cloud, Ltd.", True),
+    ("Northwind Cloud Ltd", "Services are provided by Northwind Systems Ltd.", False),       # different company
+    ("Northwind Cloud Inc.", "Provided by Northwind Cloud under this Agreement.", True),     # suffix may be omitted (2+ words remain)
+    ("Global", "The global economy is mentioned. Provider: Global shall perform.", True),     # single word: exact case only
+    ("Global", "The global economy is mentioned here.", False),
+    ("Premier Co", "Our premier service level applies.", False),
+    ("Acme", "Acme shall deliver the Services.", True),
+    ("Acme", "Several acme products are listed.", False),
+])
+def test_vendor_evidence_requires_the_vendor_to_actually_be_named(vendor, text, expect):
+    from dealwise.intelligence.evidence import Page
+    from dealwise.intelligence.extract_rules import vendor as extract_vendor
+
+    hits = extract_vendor([Page(1, 1, "p. 1", text)], vendor_name=vendor)
+    assert bool(hits) is expect
+    for h in hits:  # whatever is cited must really contain the vendor's name
+        assert vendor.split()[0].lower().strip(".,") in h.excerpt.lower()
+
+
+def test_every_fact_excerpt_relates_to_its_value(analysed):
+    """Whole-pipeline guard for the browser-found bug: vendor / governing law / parties excerpts
+    must actually mention the value they claim to support."""
+    c, _, ext, _ = analysed
+    f = by_key(ext.list_fields(c.id))
+    assert "northwind cloud" in f["vendor"].excerpt.lower()
+    assert "new york" in f["governing_law"].excerpt.lower()
+    assert all(p.split()[0].lower() in f["parties"].excerpt.lower() for p in f["parties"].value)
+
+
+def test_excerpts_do_not_end_with_the_next_clauses_number(analysed):
+    c, _, ext, _ = analysed
+    for f in ext.list_fields(c.id):
+        if f.excerpt:
+            assert not __import__("re").search(r"\.\s+\d{1,2}\.$", f.excerpt), f"{f.key}: {f.excerpt[-30:]!r}"

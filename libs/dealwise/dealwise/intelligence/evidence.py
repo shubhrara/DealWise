@@ -79,6 +79,8 @@ def sentence_around(text: str, start: int, end: int, limit: int = MAX_EXCERPT) -
     cands = [i for i in (text.find(". ", end), text.find("\n\n", end)) if i >= 0]
     e = min(cands) + 1 if cands else len(text)
     snippet = text[s:e].strip()
+    # the next clause's number ("... months. 5.") belongs to the following clause: drop it
+    snippet = re.sub(r"(?<=[.;:])\s+\d{1,2}\.$", "", snippet)
     if len(snippet) > limit:  # keep the matched part centred
         mid = (start + end) // 2 - s
         a = max(0, mid - limit // 2)
