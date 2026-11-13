@@ -265,3 +265,77 @@ Findings, each reproduced with a failing test or a real browser before being fix
 **Still not verified:** other browsers (Firefox, Safari), real touch devices, screen readers / accessibility audit, Docker and `scripts/` install paths, anything requiring a live LLM. In the test sandbox the upstream page's third-party scripts (CDN) could not load, so the upstream PDF viewer and mention autocomplete were not exercised.
 
 **Remaining limitations:** see README ("Not implemented yet") and section 10; additionally: contracts owned by a deleted user stay visible only to admins if private (no ownership transfer yet); amendments to renewal terms such as auto-renew notice days are not modelled (only value and end date are layered); SQLite `ALTER TABLE` migrations cannot add CHECK constraints or indexes to existing columns; the redaction filter covers DealWise and root log handlers only, not upstream `print()` calls (to be resolved before Phase 2 routes contract text through them).
+
+## 12. Stabilisation round (this branch): resolved issues
+
+Verified against the real Gradio 4.39.0 and Python 3.11, with a live server and a real browser.
+
+| # | Issue | Resolution |
+|---|---|---|
+| A | Row clicks in Contracts/Vendors failed: `SelectData` has no `row_value` | Introspected the installed class: it exposes `index` (`[row, col]`), `value`, `selected`, `target`. The clicked row is now read from the table's own data (correct after sorting). Regression tests use the **real** `gr.SelectData`, pin its API, forbid `row_value`, and fail if a new `SelectData` callback is added without a test |
+| B | Stale vendor details after filtering | After every list refresh the selection survives only if the record is still in the visible results; otherwise the whole panel is reset. Same rule applied to contracts, and it also clears form values and the download link on delete, merge, filter, sign-out and user change (previously a signed-in user's details stayed on screen for the next user of the same browser session) |
+| C | Amendment lifecycle | Validity window kept separate from the revised terms; expired amendments no longer apply; overlapping amendments layer deterministically; revisions supersede only from their effective date; undated documents are never guessed (24 regression tests incl. boundary dates) |
+| D | Inherited Chat/Files vs DealWise visibility | See 12.1 |
+| E | Undeclared / over-broad dependencies | See 12.2 |
+| F | Tests assumed POSIX file modes | Skipped on Windows |
+| G | `evt.row_value`-style assumptions elsewhere | Audited: only two callbacks use `SelectData` |
+
+### 12.1 Data-access path audit (bug D)
+
+| Path | Finding | Control |
+|---|---|---|
+| Upload / storage | Files in a DealWise-controlled folder, blocked from Gradio file serving | Download only through an authorised service call; owner-only copy, purged hourly |
+| Ingestion / indexing | DealWise writes text only to its own `dw_*` tables. It does **not** write to the shared upstream index | Test fails if any DealWise module imports `ktem.index`, `kotaemon.indices`, `ktem.reasoning` or `ktem.pages.chat` |
+| Retrieval / Q&A | Per-contract BM25 over that contract's pages, after the visibility check | Hidden and missing contracts return the identical error; canary-string tests show nothing from a private contract reaches another user's answers |
+| Inherited Chat/Files | Shared index (its "private" option is off by default); would not enforce DealWise visibility | Tabs **hidden by default** (`DEALWISE_LEGACY_WORKSPACE`), policy unit-tested, verified in a real browser. Hiding is not the control; isolation by construction is |
+| Search / dashboard / vendors | All built from the caller's visible set | Existing tests + live checks with three sessions |
+| Alternate endpoints | Gradio exposes every handler | Handlers re-resolve the user from server-side state on every call; live checks as bob, carol and a signed-out session against the real extract/analyse/ask endpoints returned nothing |
+| Roles | Admins see all contracts; owners edit; viewers read results but cannot run or review | Tests |
+
+**Residual risk:** with `DEALWISE_LEGACY_WORKSPACE=true`, anyone can upload a restricted contract into the shared index by hand. The Security & Privacy page warns about this.
+
+### 12.2 Dependency audit
+
+* `uv.lock` is a universal lock with explicit Python 3.11 and Windows forks. For Windows/3.11 it resolves to 257 packages, all with Windows wheels except three pure-Python sdists (`html2text`, `pypika`, `umap-learn`; no compiler needed).
+* A fresh unpinned resolve moves **167 of those 257 packages** (e.g. langchain 0.2 to 1.x, protobuf 4 to 7, pyarrow 16 to 26, anthropic 0.x to 2.x); this is why errors appeared one at a time.
+* Verified: with the lock closure (261 packages, core only, no torch) every one of the 254 importable modules in `kotaemon`, `ktem` and `dealwise` imports, and `uv pip check` is clean. With a fresh resolve, 43 modules fail. LangChain 1.x fails on `langchain.schema`; the 0.3.x set also fails (a metaclass conflict at import) and is **not** a workable downgrade. Two modules also failed on undeclared imports (`httplib2`, `cachetools`).
+* Changes made: LangChain family bounds tightened to the locked 0.2 line; `httplib2`/`cachetools` declared; `dealwise` added as a workspace member; `uv.lock` regenerated with **zero version changes** (only the lock-format revision differs, because a newer `uv` wrote it).
+* `kotaemon[all]` (the root project's dependency) pulls `torch`, `sentence-transformers` and `llama-cpp-python`: do not install it.
+* Not tested here: an actual Windows install. All verification ran on Linux with Python 3.11.
+* Gradio 5+ validates dropdown values against construction-time choices; DealWise relies on dynamic choices, so do not upgrade Gradio without revisiting that.
+
+## 13. Phase 2 architecture: contract intelligence
+
+```
+stored file -> ingest -> dw_document / dw_document_page   (text + citation locator per page)
+                              |
+        rules (default)  +  optional AI  ->  candidates
+                              |  validate type, then verify the excerpt exists in the page text
+                              v
+        dw_extracted_field (status: evidence_found | no_evidence | not_found, page, excerpt, method, model)
+        dw_risk_flag       (present => excerpt required; missing => no excerpt, says so)
+        dw_extraction_run  (mode, model, location, who/when)  +  dw_audit_log (ids and field names only)
+                              |
+                      Q&A: verified field -> quoted passages -> verified AI answer
+```
+
+Principles enforced by tests: a value is a *fact* only with evidence found in the stored text; nothing is guessed (ambiguous numeric dates are not parsed); AI output cannot create evidence; no document text in logs or the audit log; every service method refuses strangers identically; the AI trust boundary (opt-in, external-model policy, untrusted-document prompt, strict JSON) is covered by 25+ tests.
+
+Schema changes: five new tables (`dw_document`, `dw_document_page`, `dw_extraction_run`, `dw_extracted_field`, `dw_risk_flag`); created automatically at start-up; no Phase 1 table is altered, and an existing Phase 1 database upgrades in place (tested).
+
+Bugs found by inspecting the running UI (not by the automated tests), then fixed with regression tests: the vendor field reported evidence from "the **other** party" for a vendor named "Other Co" (suffix stripping left a generic word); excerpts ended with the next clause's number.
+
+## 14. Outstanding issues and next steps
+
+| Area | Issue | Plan |
+|---|---|---|
+| OCR | Scanned documents are detected, not read | Plug an engine into `OcrBackend` (Tesseract, or Kotaemon's Azure/Adobe readers) |
+| AI mode | Implemented against a fake model in tests and checked with a local stub only; never run against a live provider | Run with a real key/Ollama and measure extraction accuracy on a labelled set |
+| Extraction accuracy | Rules target English contracts with conventional wording; no accuracy benchmark yet | Build a small labelled corpus; report precision/recall per field |
+| Review UI | Accept/reject/correct exists in the service layer only | Add a review column/action to the fields table |
+| Retrieval | Lexical (BM25) only, one contract at a time | Phase 3: reuse Kotaemon embeddings for cross-contract similarity, scoped by `doc_ids` and visibility |
+| Storage | Document text and files are unencrypted at rest | Optional encryption / documented host hardening |
+| Upstream `print()` calls | Can log retrieved text in the inherited Chat path | Inherited workspace is hidden; route through the redacting logger before enabling AI over contract text in that path |
+| Login | Credentials travel as a Gradio session value; throttle is per process | SSO (`KH_SSO_ENABLED`) for multi-user deployments |
+| Windows | Not run on Windows by me | Follow README setup; report any failure |
+| Gradio upgrade | Dynamic dropdown choices break on Gradio 5 | Pin to 4.x until reviewed |

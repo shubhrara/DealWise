@@ -2,118 +2,135 @@
 
 **AI-Powered Contract & Deal Intelligence Platform**
 
-DealWise is a contract management and intelligence platform designed to help organisations manage agreements, track vendors, monitor contract lifecycles, and build a foundation for data-driven deal decisions.
+DealWise helps organisations manage agreements, track vendors and lifecycles, and understand what their contracts actually say, with every extracted fact traced back to the page it came from.
 
 ## Project Status
 
-**Current release: Phase 1 — Foundation**
+**Phase 1 (Foundation): implemented and stabilised. Phase 2 (Contract Intelligence): core implemented.**
 
-The current implementation focuses on the core contract management experience. Further intelligence and analytics capabilities are planned for subsequent phases.
+| Capability | Status |
+|---|---|
+| Contract repository, vendors, dashboard, lifecycle (amendments / renewals / revisions) | Implemented |
+| Contract-level visibility, user roles, audit log, password hardening | Implemented |
+| Document ingestion: PDF (real page numbers), DOCX, TXT, HTML | Implemented |
+| Scanned / image-only documents | **Detected and reported; OCR itself is not included** (partial) |
+| Structured extraction (18 fields) with page + verbatim excerpt for every value | Implemented (rule-based, English contracts) |
+| AI-assisted extraction and answers (optional, opt-in, evidence-checked) | Implemented; **needs a configured model and has not been run against a live provider** |
+| Risk screening (evidence-based, 14 rules incl. missing clauses) | Implemented |
+| Question answering on one contract, with page citations | Implemented |
+| Human review (accept / reject / correct) of extracted fields | Service layer only; no UI yet (partial) |
+| Cross-contract search and comparison, deal evaluation, outcomes, decision support | Not implemented (Phases 3-5) |
 
 ## Features
 
-### Contract Repository
-- Centralised contract repository.
-- Search and filter contracts.
-- Organise contracts by vendor, category, department and status.
-- Track contract values, expiry dates and lifecycle information.
-- Support for original agreements and lifecycle-related records.
+### Contract Repository & Vendors
+- Upload, organise, search and filter contracts; per-contract visibility (organisation / private).
+- Lifecycle: amendments, renewals and revisions with a validity window that is separate from the revised terms; "which version was active on date D".
+- Central vendor records with aliases, duplicate detection and administrator merge.
+- Dashboard: agreements, deadlines, value per currency (never summed across currencies).
 
-### Vendor Management
-- Centralised vendor records.
-- Link multiple contracts to a single vendor.
-- Search vendors.
-- Manage vendor details, aliases, websites and notes.
-- Identify potential duplicate vendors.
-- Merge duplicate vendor records (administrator functionality).
-
-### Dashboard
-- Overview of agreements and active contracts.
-- Upcoming contract deadlines.
-- Contract value summaries by currency.
-- Category-wise contract overview.
-- Recently added contracts.
+### Contract Intelligence (Phase 2)
+- **Evidence for every value.** A value is shown as a fact only if a verbatim excerpt supporting it is found in the stored text. Otherwise it is shown as *Not found* (nothing in the contract) or *NOT verified* (an AI suggestion that the document does not support).
+- **Rules first, AI optional.** The default mode runs entirely on your server. AI-assisted mode sends text to the configured model only if you choose it, and, for non-local models, confirm each time (`DEALWISE_EXTERNAL_LLM`: `confirm` | `deny` | `allow`). Model replies are parsed strictly, the contract is treated as untrusted input, and invented quotations are rejected.
+- **Risk screening.** Auto-renewal, long notice periods, one-sided termination, unlimited liability, unilateral price changes, broad indemnities, vague wording, and missing essential clauses. Each finding explains why it was flagged and cites its source. *Not legal advice.*
+- **Questions about a contract.** Answers come from verified fields, quoted passages, or an AI answer that must cite passages that were actually supplied. If nothing relevant exists the answer says so.
 
 ### Security & Access
-- User authentication and role-based access.
-- Contract visibility and access controls.
-- Audit-conscious handling of sensitive information.
+- Authentication with salted PBKDF2 hashing, login throttling and session-only browser credentials.
+- Every query is scoped by contract visibility; hidden contracts are indistinguishable from missing ones.
+- The inherited Kotaemon Chat/Files workspace uses a shared index that does **not** enforce DealWise visibility. It is **hidden by default** (`DEALWISE_LEGACY_WORKSPACE=true` to show it) and DealWise never writes contract content into it (enforced by a test).
+- A Security & Privacy page lists each configured model (local or external, never showing keys) and what DealWise sends where.
 
 ## Technology Stack
 
-- **Backend:** Python
-- **Application framework:** Gradio
-- **Database:** SQLite / SQLAlchemy / SQLModel
-- **Architecture:** Modular Python packages
-- **Testing:** Pytest
+Python 3.11, Gradio 4.39 (via the Kotaemon/KTEM application framework), SQLite with SQLAlchemy/SQLModel, PyMuPDF and python-docx (already part of the framework's core dependencies), pytest.
 
 ## Project Structure
 
 ```text
 DealWise/
-├── app.py
-├── flowsettings.py
+├── app.py, flowsettings.py
 ├── libs/
-│   ├── dealwise/
+│   ├── dealwise/                 # the DealWise product
 │   │   ├── dealwise/
-│   │   │   ├── db/
-│   │   │   ├── security/
-│   │   │   ├── services/
-│   │   │   └── ui/
-│   │   └── tests/
-│   ├── kotaemon/
-│   └── ktem/
-├── docs/
-├── scripts/
-├── templates/
-├── pyproject.toml
-└── uv.lock
+│   │   │   ├── db/               # tables (dw_*) and migrations
+│   │   │   ├── services/         # contracts, vendors, lifecycle, metrics, storage
+│   │   │   ├── intelligence/     # ingestion, extraction, risks, Q&A, model adapter
+│   │   │   ├── security/, ui/, devtools/
+│   │   └── tests/                # 251 tests
+│   ├── kotaemon/                 # upstream framework (retained)
+│   └── ktem/                     # upstream Gradio application framework (retained)
+├── DEALWISE_AUDIT.md             # architecture, security review, resolved/outstanding issues
+├── pyproject.toml, uv.lock
+└── NOTICE, LICENSE.txt
 ```
 
-## Current Scope and Roadmap
+## Setup (Windows 11, Git Bash, Python 3.11, uv)
+
+Use the project's `uv.lock` pins. Do **not** run `uv sync` or `pip install -e .` at the repository root: the root project depends on `kotaemon[all]`, which pulls in PyTorch, CUDA wheels and `llama-cpp-python` (needs a C++ compiler), none of which DealWise needs. Installing the packages separately avoids that.
+
+```bash
+uv venv --python 3.11 .venv                      # no --system-site-packages: global packages can shadow pinned ones
+
+# pinned dependency closure from uv.lock (about 260 packages, no torch)
+uv export --frozen --no-dev --no-hashes --no-emit-project --no-emit-workspace --package kotaemon -o req-kotaemon.txt
+uv export --frozen --no-dev --no-hashes --no-emit-project --no-emit-workspace --package ktem     -o req-ktem.txt
+uv pip install --python .venv/Scripts/python.exe --no-deps -r req-kotaemon.txt -r req-ktem.txt
+
+# the three local packages
+uv pip install --python .venv/Scripts/python.exe --no-deps -e libs/kotaemon -e libs/ktem -e libs/dealwise
+uv pip install --python .venv/Scripts/python.exe pytest
+
+uv pip check --python .venv/Scripts/python.exe   # expect: All installed packages are compatible
+```
+
+**Already installed with `uv pip install -e ...` and seeing `langchain.schema` / `huggingface_hub` errors?** Run the same `uv pip install ... -r req-*.txt` line: it downgrades the mismatched packages in place. The framework needs the LangChain **0.2** line: 1.x fails (`langchain.schema` was removed) and 0.3.x fails at import (a metaclass conflict). Do not install the unpinned dependency ranges.
+
+### Configuration
+
+Copy `.env.example` to `.env` (never commit it). Nothing is required to start, but set a strong admin password **before first start**:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `KH_FEATURE_USER_MANAGEMENT_PASSWORD` | `admin` | Initial admin password. Change it. |
+| `DEALWISE_REQUIRE_STRONG_ADMIN` | `false` | Refuse to start while admin/admin works |
+| `DEALWISE_LEGACY_WORKSPACE` | `false` | Show the inherited Chat/Files tabs (shared index; not for restricted contracts) |
+| `DEALWISE_EXTERNAL_LLM` | `confirm` | `confirm`, `deny` or `allow` for AI mode with non-local models |
+| `DEALWISE_MAX_UPLOAD_MB` | `50` | Upload size limit |
+| `DEALWISE_PERSIST_LOGIN` | `false` | Keep credentials after the browser closes (less secure) |
+| `DEALWISE_ENABLED` | `true` | `false` runs the stock Kotaemon UI |
+
+**API keys:** none are needed for Phase 1 or for rules-based Phase 2. For AI-assisted mode, configure a model in the app's Resources/Settings (or the provider variables in `.env.example`, e.g. `OPENAI_API_KEY`, or a local Ollama endpoint). Keys stay in `.env`/the app database, never in source control.
+
+### Run and test
+
+```bash
+.venv/Scripts/python.exe app.py                  # http://127.0.0.1:7860
+cd libs/dealwise && ../../.venv/Scripts/python.exe -m pytest
+```
+
+Optional: `python -m dealwise.devtools.seed_demo` adds labelled demo contracts (`--remove` deletes them); `python -m dealwise.devtools.browser_review` runs an automated browser review (needs `pip install playwright` and a Chromium).
+
+## Roadmap
 
 | Phase | Focus | Status |
 |---|---|---|
-| Phase 1 | Foundation, dashboard, contracts, vendors and lifecycle management | Implemented; undergoing refinement |
-| Phase 2 | Contract intelligence, extraction, provenance and citation-backed analysis | Planned |
-| Phase 3 | Deal evaluation and structured assessments | Planned |
-| Phase 4 | Historical outcomes and performance analytics | Planned |
-| Phase 5 | Decision support, insights and reporting | Planned |
-
-## Development Setup
-
-DealWise is developed using Python 3.11.
-
-The application uses environment-based configuration. Before running locally, configure your environment and dependencies according to the project configuration.
-
-For a local development run:
-
-```bash
-export DEALWISE_ENABLED=true
-export KH_FEATURE_USER_MANAGEMENT_PASSWORD='your-strong-password'
-python app.py
-```
-
-The application launches locally at:
-
-```text
-http://127.0.0.1:7860
-```
-
-Do not commit `.env` files, credentials, database files or local application data.
+| 1 | Foundation: repository, vendors, dashboard, lifecycle, access control | Implemented and stabilised |
+| 2 | Contract intelligence: ingestion, extraction with provenance, risks, cited Q&A | Core implemented |
+| 3 | Deal evaluation: compare a proposal with historical contracts | Planned |
+| 4 | Historical outcomes and vendor performance from recorded outcomes | Planned |
+| 5 | Evidence-backed decision support and reporting | Planned |
 
 ## Important Notes
 
-- This repository currently represents the Phase 1 implementation.
-- Contract intelligence, automated extraction, deal evaluation and advanced reporting are not yet implemented.
-- Configure authentication credentials before exposing the application beyond your local machine.
-- Do not use the inherited Chat or Files functionality for restricted contracts until DealWise-specific access controls are enforced across those workflows.
+- Automated analysis can miss clauses and misread text. It is decision support, **not legal advice**.
+- Configure credentials before exposing the application beyond your machine. Do not commit `.env` files, databases or `ktem_app_data/`.
+- Contract text is stored unencrypted in the local SQLite database and file store; protect the host accordingly.
+- Known limitations and outstanding issues are tracked in [`DEALWISE_AUDIT.md`](DEALWISE_AUDIT.md).
 
 ## Acknowledgements
 
-DealWise builds upon and extends the Kotaemon and KTEM open-source framework components. Their applicable original licensing, copyright notices and attribution are retained in this repository.
-
-The underlying framework is distributed under the Apache License 2.0.
+DealWise builds upon and extends the Kotaemon and KTEM open-source framework components ([Cinnamon/kotaemon](https://github.com/Cinnamon/kotaemon)). Their original licensing, copyright notices and attribution are retained. The framework is distributed under the Apache License 2.0.
 
 ## License
 
