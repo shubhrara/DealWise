@@ -6,7 +6,7 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 
 ## Project Status
 
-**Phase 1 (Foundation): implemented and stabilised. Phase 2 (Contract Intelligence): core implemented.**
+**Phase 1 (Foundation): implemented and stabilised. Phase 2 (Contract Intelligence): core implemented and security-remediated.**
 
 | Capability | Status |
 |---|---|
@@ -38,7 +38,11 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 ### Security & Access
 - Authentication with salted PBKDF2 hashing, login throttling and session-only browser credentials.
 - Every query is scoped by contract visibility; hidden contracts are indistinguishable from missing ones.
-- The inherited Kotaemon Chat/Files workspace uses a shared index that does **not** enforce DealWise visibility. It is **hidden by default** (`DEALWISE_LEGACY_WORKSPACE=true` to show it) and DealWise never writes contract content into it (enforced by a test).
+- The inherited Kotaemon Chat/Files workspace uses a shared index that does **not** enforce DealWise visibility. It is **disabled by default** (`DEALWISE_LEGACY_WORKSPACE=true` to enable it) — when disabled, its components and Gradio endpoints are not registered. DealWise never writes contract content into it (enforced by a test).
+- User management endpoints (create, edit, delete users) require server-side admin authentication, preventing unsigned-in callers from creating accounts via the API.
+- Uploaded DOCX/XLSX files are checked for ZIP bomb patterns (compression ratio, total uncompressed size, path traversal).
+- On Windows, stored contract files are secured with NTFS ACLs via `icacls`; on POSIX, `0o600`/`0o700` permissions apply.
+- Database migrations are tracked in `dw_schema_migration` and are fully idempotent.
 - A Security & Privacy page lists each configured model (local or external, never showing keys) and what DealWise sends where.
 
 ## Technology Stack
@@ -57,7 +61,7 @@ DealWise/
 │   │   │   ├── services/         # contracts, vendors, lifecycle, metrics, storage
 │   │   │   ├── intelligence/     # ingestion, extraction, risks, Q&A, model adapter
 │   │   │   ├── security/, ui/, devtools/
-│   │   └── tests/                # 251 tests
+│   │   └── tests/                # 274 tests
 │   ├── kotaemon/                 # upstream framework (retained)
 │   └── ktem/                     # upstream Gradio application framework (retained)
 ├── DEALWISE_AUDIT.md             # architecture, security review, resolved/outstanding issues

@@ -325,7 +325,31 @@ Schema changes: five new tables (`dw_document`, `dw_document_page`, `dw_extracti
 
 Bugs found by inspecting the running UI (not by the automated tests), then fixed with regression tests: the vendor field reported evidence from "the **other** party" for a vendor named "Other Co" (suffix stripping left a generic word); excerpts ended with the next clause's number.
 
-## 14. Outstanding issues and next steps
+## 14. Post-audit security remediation (December 2026)
+
+Codex began remediation of six audit findings, then Claude continued the work. All changes
+are on the `remediation` branch.
+
+| # | Finding | Resolution | Tests |
+|---|---|---|---|
+| P1 | AI Q&A accepted false answers with valid citation IDs | Sentence-level grounding check: ≥60% of content words in each answer sentence must appear in a cited passage. Invented claims are rejected; close paraphrasing is accepted. | 8 Q&A tests including adversarial (fabricated, partly-supported, mixed) |
+| P2 | Inherited Chat/Files endpoints callable when tabs hidden | `ktem/main.py`: entire Chat/Files block wrapped in `if build_legacy_workspace:`; components and handlers are not registered when disabled (down from 250 inherited endpoints to 17) | Structural test verifying `build_legacy_workspace` guard in source |
+| P2b | (**New finding**) Signed-out user could call `create_user` API endpoint directly | `ktem/pages/resources/user.py`: `_require_admin()` guard added to `create_user`, `save_user`, `delete_user`; event registration includes `user_id` | 11 auth tests (structural + logic) |
+| P3 | Exact vendor-name match exposed private aliases/website/notes | `services/vendors.py`: exact and alias matches on vendors the caller cannot see raise `Conflict` instead of silently reusing | Tests for hidden exact name, hidden alias, metadata non-exposure |
+| P4 | `os.chmod(0o600)` does not restrict Windows NTFS permissions | `secure_path()` uses `icacls` on Windows (try-except with warning on failure); enforces `0o600`/`0o700` on POSIX | POSIX permission test |
+| P5 | DOCX ZIP bomb passed upload validation | Aggregate uncompressed-size limit (250 MB), compression-ratio limit (100:1), path traversal and encrypted entry rejection | Tests for 100:1, 500:1 bombs, path traversal, zero-size entries |
+| P6 | No migration version tracking | `dw_schema_migration` table; `init_db` always runs idempotent `create_all` + `ensure_columns`; version records are audit trail only | Migration upgrade tests from Phase 1 and Phase 2 baselines |
+
+**Residual risks (documented, not fixed):**
+- LLM/embedding/index/reranking/MCP admin handlers in the Resources tab lack backend
+  auth checks. These are configuration tools that don't expose user data or contract
+  content. Tab visibility is admin-only. Proper fix requires refactoring Gradio event
+  wiring to inject `user_id`.
+- Windows `icacls` logs a warning instead of raising on failure (by design: the host's
+  default ACL applies). Manual verification on Windows is recommended.
+- AI mode has not been run against a live provider.
+
+## 15. Outstanding issues and next steps
 
 | Area | Issue | Plan |
 |---|---|---|
