@@ -13,6 +13,7 @@ import pytest
 from dealwise import config
 from dealwise.db import AuditLog, Contract, ensure_columns, init_db
 from dealwise.db.models import Vendor, VendorAlias
+from dealwise.services.storage import validate_upload
 from dealwise.services import (
     Conflict, ContractFilters, DuplicateDocument, Forbidden, NotFound, ValidationError,
     VendorService,
@@ -210,6 +211,48 @@ def test_ooxml_bombs_and_unsafe_entries_are_rejected(svc_for, bob, tmp_path):
         z.writestr("../outside.txt", "no")
     with pytest.raises(ValidationError, match="unsafe archive"):
         _up(svc_for(bob), str(unsafe), "unsafe.docx")
+
+
+def test_extreme_ratio_zip_bomb_is_rejected(svc_for, bob, tmp_path):
+    """A file with 500:1+ compression ratio (the original audit probe) must be rejected."""
+    bomb = tmp_path / "extreme.docx"
+    with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        # 200 MB of spaces compresses to a few hundred bytes
+        z.writestr("word/document.xml", "<w:document>" + " " * (200 * 1024 * 1024) + "</w:document>")
+    # Confirm it's actually a high-ratio bomb
+    total = sum(i.file_size for i in zipfile.ZipFile(bomb).infolist())
+    assert total / bomb.stat().st_size > 500
+    with pytest.raises(ValidationError, match="compression|size"):
+        _up(svc_for(bob), str(bomb), "extreme.docx")
+
+
+def test_ooxml_with_zero_size_entries_is_accepted(svc_for, bob, tmp_path):
+    """OOXML files may contain zero-byte entries (e.g. empty rels); these should not
+    trigger the compression ratio check or a division-by-zero error."""
+    ok = tmp_path / "zerolen.docx"
+    with zipfile.ZipFile(ok, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", "<w:document/>")
+        z.writestr("word/_rels/.rels", "")  # zero-byte entry
+    # Should pass validation (no ratio issue for zero-size files)
+    ext = validate_upload(str(ok), "zerolen.docx", 50 * 1024 * 1024)
+    assert ext == ".docx"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only permission test")
+def test_secure_path_sets_posix_mode(tmp_path):
+    """On POSIX, secure_path must set 0o600 for files and 0o700 for directories."""
+    from dealwise.services.storage import secure_path
+    import stat
+    f = tmp_path / "secret.pdf"
+    f.write_bytes(b"test")
+    secure_path(f)
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    d = tmp_path / "secretdir"
+    d.mkdir()
+    secure_path(d, directory=True)
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700
 
 
 def test_extension_must_match_content(svc_for, bob, tmp_path):
