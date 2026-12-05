@@ -50,38 +50,26 @@ def _applied_versions(engine) -> set[int]:
 def _record_migration(engine, version: int, name: str) -> None:
     with engine.begin() as conn:
         conn.execute(text(
-            f"INSERT INTO {MIGRATION_TABLE} (version, name, applied_at) VALUES (:v, :n, :at)"),
+            f"INSERT OR IGNORE INTO {MIGRATION_TABLE} (version, name, applied_at) VALUES (:v, :n, :at)"),
             {"v": version, "n": name, "at": datetime.now(timezone.utc).isoformat()},
         )
 
 
-def _migration_1_initial_schema(engine) -> None:
-    """Idempotently create all DealWise-owned tables.
-
-    This is also the safe upgrade path from an earlier Phase 1 database: no
-    upstream tables are changed and existing rows are preserved.
-    """
-    SQLModel.metadata.create_all(engine, tables=[m.__table__ for m in DW_MODELS])
-
-
-def _migration_2_forward_columns(engine) -> None:
-    ensure_columns(engine)
-
-
-MIGRATIONS = (
-    (1, "initial_dealwise_schema", _migration_1_initial_schema),
-    (2, "forward_nullable_columns", _migration_2_forward_columns),
-)
-
-
 def init_db(engine) -> None:
-    """Apply ordered, tracked, non-destructive DealWise schema migrations."""
+    """Create all DealWise tables and add forward-compatible columns.
+
+    Both operations are fully idempotent: ``create_all`` skips existing tables,
+    ``ensure_columns`` skips existing columns. The version table is an audit trail
+    that records when each migration step was first applied; it never gates an
+    idempotent operation, so a database at any prior state upgrades cleanly.
+    """
     _create_schema_table(engine)
-    applied = _applied_versions(engine)
-    for version, name, upgrade in MIGRATIONS:
-        if version not in applied:
-            upgrade(engine)
-            _record_migration(engine, version, name)
+    # Always run both: they are safe on fresh, Phase 1, Phase 2, and future DBs.
+    SQLModel.metadata.create_all(engine, tables=[m.__table__ for m in DW_MODELS])
+    ensure_columns(engine)
+    # Record the milestones (INSERT OR IGNORE: harmless if already tracked).
+    _record_migration(engine, 1, "initial_dealwise_schema")
+    _record_migration(engine, 2, "forward_nullable_columns")
 
 
 def ensure_columns(engine) -> None:
