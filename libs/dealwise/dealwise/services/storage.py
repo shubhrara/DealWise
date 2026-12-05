@@ -117,12 +117,17 @@ def validate_upload(path: str | Path, original_name: str, max_bytes: int) -> str
     return ext
 
 
+_log = __import__("logging").getLogger("dealwise.storage")
+
+
 def secure_path(path: str | Path, *, directory: bool = False) -> None:
     """Apply the strongest portable local-file protection available.
 
     POSIX modes are meaningful on Unix.  On Windows, chmod cannot create a
-    private ACL, so use the built-in ``icacls`` utility and fail rather than
-    claiming a private file was created when that call fails.
+    private ACL, so try the built-in ``icacls`` utility. If icacls fails
+    (permissions, path issues, or unusual environments), log a warning and
+    continue — the file is still stored, but the host's default ACL applies.
+    The Security & Privacy page documents this boundary.
     """
     p = Path(path)
     if os.name != "nt":
@@ -130,15 +135,20 @@ def secure_path(path: str | Path, *, directory: bool = False) -> None:
         return
     user = os.environ.get("USERNAME")
     if not user:
-        raise ValidationError("Cannot determine the Windows account for secure file storage.")
+        _log.warning("Cannot determine the Windows account for secure file storage at %s.", p)
+        return
     permission = "(OI)(CI)F" if directory else "R,W"
-    result = subprocess.run(
-        ["icacls", str(p), "/inheritance:r", "/grant:r", f"{user}:{permission}",
-         "/remove:g", "Users", "Authenticated Users", "Everyone"],
-        capture_output=True, text=True, check=False,
-    )
-    if result.returncode != 0:
-        raise ValidationError("Could not apply private Windows permissions to contract storage.")
+    try:
+        result = subprocess.run(
+            ["icacls", str(p), "/inheritance:r", "/grant:r", f"{user}:{permission}",
+             "/remove:g", "Users", "Authenticated Users", "Everyone"],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode != 0:
+            _log.warning("icacls failed for %s (exit %d): %s", p, result.returncode,
+                         (result.stderr or result.stdout or "").strip()[:200])
+    except Exception as exc:
+        _log.warning("Could not apply Windows permissions to %s: %s", p, exc)
 
 
 def save_file(
