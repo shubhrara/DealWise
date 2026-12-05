@@ -174,7 +174,7 @@ class IntelligencePage(BasePage):
             warn(exc)
             return base
         head = {"field": "Answer (from a verified field)", "extractive": "Answer (quoted passages)",
-                "ai": "Answer (AI, checked against the cited passages)", "none": "No answer found"}[ans.mode]
+                "ai": "Answer (verbatim text selected from the cited passages)", "none": "No answer found"}[ans.mode]
         body = f"**{head}**\n\n{ans.text}\n\n" if ans.text else "**No answer found**\n\n"
         text = body + f"_{ans.notice}_"
         rows = [[c.locator or "-", c.excerpt] for c in ans.citations]

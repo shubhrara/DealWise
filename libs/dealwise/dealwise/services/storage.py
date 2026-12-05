@@ -9,6 +9,7 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 import uuid
 import zipfile
 from dataclasses import dataclass
@@ -30,6 +31,8 @@ _MAGIC = {
 _OOXML_DIR = {".docx": "word/", ".xlsx": "xl/"}
 _TEXT_EXT = {".txt", ".md", ".html"}
 _MAX_ZIP_ENTRIES = 20000
+_MAX_OOXML_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
+_MAX_OOXML_COMPRESSION_RATIO = 100
 
 
 @dataclass
@@ -88,8 +91,21 @@ def validate_upload(path: str | Path, original_name: str, max_bytes: int) -> str
         try:
             with zipfile.ZipFile(path) as z:
                 names = z.namelist()
+                infos = z.infolist()
         except zipfile.BadZipFile:
             raise ValidationError(f"The file does not look like a valid {ext} document.")
+        total_uncompressed = 0
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in Path(name).parts or info.flag_bits & 0x1:
+                raise ValidationError("The Office document contains an unsafe archive entry.")
+            if info.is_dir():
+                continue
+            total_uncompressed += info.file_size
+            if total_uncompressed > _MAX_OOXML_UNCOMPRESSED_BYTES:
+                raise ValidationError("The Office document expands beyond the supported size limit.")
+            if info.file_size and (not info.compress_size or info.file_size / info.compress_size > _MAX_OOXML_COMPRESSION_RATIO):
+                raise ValidationError("The Office document has a suspicious compression ratio.")
         if (
             len(names) > _MAX_ZIP_ENTRIES
             or "[Content_Types].xml" not in names
@@ -101,6 +117,30 @@ def validate_upload(path: str | Path, original_name: str, max_bytes: int) -> str
     return ext
 
 
+def secure_path(path: str | Path, *, directory: bool = False) -> None:
+    """Apply the strongest portable local-file protection available.
+
+    POSIX modes are meaningful on Unix.  On Windows, chmod cannot create a
+    private ACL, so use the built-in ``icacls`` utility and fail rather than
+    claiming a private file was created when that call fails.
+    """
+    p = Path(path)
+    if os.name != "nt":
+        os.chmod(p, 0o700 if directory else 0o600)
+        return
+    user = os.environ.get("USERNAME")
+    if not user:
+        raise ValidationError("Cannot determine the Windows account for secure file storage.")
+    permission = "(OI)(CI)F" if directory else "R,W"
+    result = subprocess.run(
+        ["icacls", str(p), "/inheritance:r", "/grant:r", f"{user}:{permission}",
+         "/remove:g", "Users", "Authenticated Users", "Everyone"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        raise ValidationError("Could not apply private Windows permissions to contract storage.")
+
+
 def save_file(
     src_path: str | Path, original_name: str, root: Path, org_id: str, sha256: str
 ) -> StoredFile:
@@ -110,8 +150,9 @@ def save_file(
     if root.resolve() not in dest.parents:
         raise ValidationError("Invalid storage path.")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    secure_path(dest.parent, directory=True)
     shutil.copyfile(src_path, dest)
-    os.chmod(dest, 0o600)
+    secure_path(dest)
     return StoredFile(rel.as_posix(), display_name(original_name), dest.stat().st_size, sha256)
 
 

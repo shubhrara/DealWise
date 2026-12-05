@@ -86,10 +86,20 @@ def _ai(answer, citations):
 
 def test_ai_answer_with_valid_citations_is_accepted_and_shows_the_cited_text(ready):
     c, _, qa = ready
-    llm = FakeLLM([_ai("Either party can terminate for cause on uncured material breach.", [1])], location="local")
+    llm = FakeLLM([_ai("Either party may terminate this Agreement for convenience upon sixty (60) days prior written notice", [1])], location="local")
     a = qa.ask(c.id, "What happens on breach?", llm=llm)
     assert a.mode == "ai" and len(a.citations) == 1 and a.citations[0].excerpt
     assert "[1]" in llm.calls[0][1] and "UNTRUSTED DATA" in llm.calls[0][0]
+
+
+@pytest.mark.parametrize("answer", [
+    "The vendor may increase all fees by 50 percent.",  # invented claim, valid passage id
+    "Either party may terminate for convenience, and the vendor may retain all customer data.",  # partly supported
+])
+def test_ai_answer_must_be_verbatim_in_its_cited_passage(ready, answer):
+    c, _, qa = ready
+    a = qa.ask(c.id, "What happens on breach?", llm=FakeLLM([_ai(answer, [1])], location="local"))
+    assert a.mode == "extractive" and a.citations
 
 
 @pytest.mark.parametrize("reply", [

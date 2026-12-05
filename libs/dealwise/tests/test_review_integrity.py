@@ -196,6 +196,22 @@ def test_valid_docx_accepted_but_arbitrary_zip_rejected(svc_for, bob, tmp_path):
         _up(svc, wrong_kind, "sheet.docx")
 
 
+def test_ooxml_bombs_and_unsafe_entries_are_rejected(svc_for, bob, tmp_path):
+    bomb = tmp_path / "bomb.docx"
+    with zipfile.ZipFile(bomb, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", "<x/>")
+        z.writestr("word/document.xml", b"A" * (26 * 1024 * 1024))  # >100:1 compressed
+    with pytest.raises(ValidationError, match="compression"):
+        _up(svc_for(bob), str(bomb), "bomb.docx")
+    unsafe = tmp_path / "unsafe.docx"
+    with zipfile.ZipFile(unsafe, "w") as z:
+        z.writestr("[Content_Types].xml", "<x/>")
+        z.writestr("word/document.xml", "<x/>")
+        z.writestr("../outside.txt", "no")
+    with pytest.raises(ValidationError, match="unsafe archive"):
+        _up(svc_for(bob), str(unsafe), "unsafe.docx")
+
+
 def test_extension_must_match_content(svc_for, bob, tmp_path):
     svc = svc_for(bob)
     with pytest.raises(ValidationError):

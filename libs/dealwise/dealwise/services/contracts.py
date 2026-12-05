@@ -554,7 +554,8 @@ class ContractService:
         if not src.exists():
             raise NotFound("The stored file is missing.")
         out_dir = Path(tempfile.mkdtemp(dir=dest_dir))
+        storage.secure_path(out_dir, directory=True)
         out = out_dir / storage.sanitize_filename(name)
         shutil.copyfile(src, out)
-        os.chmod(out, 0o600)  # owner-only, like the stored original
+        storage.secure_path(out)
         return out

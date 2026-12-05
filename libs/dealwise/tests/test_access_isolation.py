@@ -49,6 +49,15 @@ def test_legacy_tabs_shown_only_when_explicitly_enabled():
     assert tab_visible("chat-tab", is_admin=False, legacy_keys=LEGACY, legacy_enabled=True) is True
 
 
+def test_disabled_legacy_workspace_is_not_just_hidden_in_ktem_main():
+    """The DealWise flag must gate component construction, so no hidden Gradio
+    chat/file endpoint exists to invoke directly."""
+    main = PKG.parents[1] / "ktem" / "ktem" / "main.py"
+    source = main.read_text(encoding="utf-8")
+    assert "build_legacy_workspace = not DEALWISE_ENABLED or LEGACY_WORKSPACE" in source
+    assert "if build_legacy_workspace:" in source
+
+
 def test_dealwise_tabs_and_resources_policy():
     for key in ("dw-overview-tab", "dw-contracts-tab", "dw-vendors-tab", "dw-security-tab", "settings-tab", "help-tab"):
         assert tab_visible(key, is_admin=False, legacy_keys=LEGACY, legacy_enabled=False) is True
