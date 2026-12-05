@@ -125,7 +125,7 @@ def test_model_adapter_calls_the_configured_model_with_system_and_user_messages(
 
 # ------------------------------------------------------------------ database upgrade -----------
 def test_existing_phase1_database_gains_phase2_tables_without_touching_data(engine, svc_for, bob, add):
-    from dealwise.db import init_db
+    from dealwise.db import MIGRATION_TABLE, init_db
     from dealwise.db.models import ContractDocument
 
     v = add(svc_for(bob), "Keep", "V")
@@ -138,6 +138,9 @@ def test_existing_phase1_database_gains_phase2_tables_without_touching_data(engi
     assert {"dw_document", "dw_document_page", "dw_extraction_run", "dw_extracted_field", "dw_risk_flag"} <= names
     assert svc_for(bob).get(v.id).c.title == "Keep"
     assert ContractDocument.__tablename__ == "dw_document"
+    with engine.connect() as conn:
+        versions = [r[0] for r in conn.execute(text(f"SELECT version FROM {MIGRATION_TABLE} ORDER BY version"))]
+    assert versions == [1, 2]
 
 
 def test_database_rejects_invalid_evidence_status_and_review_values(engine, svc_for, bob, add):

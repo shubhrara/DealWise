@@ -113,48 +113,53 @@ class App(BaseApp):
 
                 build_tabs(self)
 
-            with gr.Tab(
-                "Chat",
-                elem_id="chat-tab",
-                id="chat-tab",
-                visible=self._initial_visible(legacy=True),
-            ) as self._tabs["chat-tab"]:
-                self.chat_page = ChatPage(self)
-            self._legacy_tab_keys.add("chat-tab")
-
-            if len(self.index_manager.indices) == 1:
-                for index in self.index_manager.indices:
-                    with gr.Tab(
-                        f"{index.name}",
-                        elem_id="indices-tab",
-                        elem_classes=[
-                            "fill-main-area-height",
-                            "scrollable",
-                            "indices-tab",
-                        ],
-                        id="indices-tab",
-                        visible=self._initial_visible(legacy=True) and not KH_DEMO_MODE,
-                    ) as self._tabs[f"{index.id}-tab"]:
-                        page = index.get_index_page_ui()
-                        setattr(self, f"_index_{index.id}", page)
-                    self._legacy_tab_keys.add(f"{index.id}-tab")
-            elif len(self.index_manager.indices) > 1:
+            # DealWise's visibility model applies only to its own contract store.
+            # Do not merely hide the inherited shared workspace: when disabled it
+            # must not construct components or register their Gradio endpoints.
+            build_legacy_workspace = not DEALWISE_ENABLED or LEGACY_WORKSPACE
+            if build_legacy_workspace:
                 with gr.Tab(
-                    "Files",
-                    elem_id="indices-tab",
-                    elem_classes=["fill-main-area-height", "scrollable", "indices-tab"],
-                    id="indices-tab",
-                    visible=self._initial_visible(legacy=True) and not KH_DEMO_MODE,
-                ) as self._tabs["indices-tab"]:
-                    self._legacy_tab_keys.add("indices-tab")
+                    "Chat",
+                    elem_id="chat-tab",
+                    id="chat-tab",
+                    visible=self._initial_visible(legacy=True),
+                ) as self._tabs["chat-tab"]:
+                    self.chat_page = ChatPage(self)
+                self._legacy_tab_keys.add("chat-tab")
+
+                if len(self.index_manager.indices) == 1:
                     for index in self.index_manager.indices:
                         with gr.Tab(
-                            index.name,
-                            elem_id=f"{index.id}-tab",
+                            f"{index.name}",
+                            elem_id="indices-tab",
+                            elem_classes=[
+                                "fill-main-area-height",
+                                "scrollable",
+                                "indices-tab",
+                            ],
+                            id="indices-tab",
+                            visible=self._initial_visible(legacy=True) and not KH_DEMO_MODE,
                         ) as self._tabs[f"{index.id}-tab"]:
                             page = index.get_index_page_ui()
                             setattr(self, f"_index_{index.id}", page)
                         self._legacy_tab_keys.add(f"{index.id}-tab")
+                elif len(self.index_manager.indices) > 1:
+                    with gr.Tab(
+                        "Files",
+                        elem_id="indices-tab",
+                        elem_classes=["fill-main-area-height", "scrollable", "indices-tab"],
+                        id="indices-tab",
+                        visible=self._initial_visible(legacy=True) and not KH_DEMO_MODE,
+                    ) as self._tabs["indices-tab"]:
+                        self._legacy_tab_keys.add("indices-tab")
+                        for index in self.index_manager.indices:
+                            with gr.Tab(
+                                index.name,
+                                elem_id=f"{index.id}-tab",
+                            ) as self._tabs[f"{index.id}-tab"]:
+                                page = index.get_index_page_ui()
+                                setattr(self, f"_index_{index.id}", page)
+                            self._legacy_tab_keys.add(f"{index.id}-tab")
 
             if not KH_DEMO_MODE:
                 if not KH_SSO_ENABLED:

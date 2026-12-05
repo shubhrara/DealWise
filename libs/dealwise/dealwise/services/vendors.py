@@ -101,14 +101,21 @@ class VendorService:
             select(Vendor).where(Vendor.org_id == org, Vendor.normalized_name == norm)
         ).first()
         if v:
-            return VendorResolution(vendor=v)
+            if v.id in self._visible_vendor_ids(session):
+                return VendorResolution(vendor=v)
+            # The unique normalised-name constraint prevents a second shadow vendor.
+            # Never attach a caller's contract to an unseen record: doing so makes its
+            # aliases, website and notes visible through VendorService.list().
+            raise Conflict("That vendor name is unavailable. Choose a distinct name or contact an administrator.")
         alias = session.exec(
             select(VendorAlias).where(
                 VendorAlias.org_id == org, VendorAlias.normalized_alias == norm
             )
         ).first()
         if alias:
-            return VendorResolution(vendor=session.get(Vendor, alias.vendor_id))
+            if alias.vendor_id in self._visible_vendor_ids(session):
+                return VendorResolution(vendor=session.get(Vendor, alias.vendor_id))
+            raise Conflict("That vendor name is unavailable. Choose a distinct name or contact an administrator.")
 
         # Near matches are only suggested among vendors the caller may see.
         if not force_new:
