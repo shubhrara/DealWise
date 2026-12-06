@@ -6,7 +6,7 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 
 ## Project Status
 
-**Phases 1-4 implemented.** Foundation, Contract Intelligence (security-remediated), Deal Evaluation and Outcomes.
+**All five phases implemented.** Foundation, Contract Intelligence (security-remediated), Deal Evaluation, Outcomes, and Decision Support.
 
 | Capability | Status |
 |---|---|
@@ -21,7 +21,7 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 | Human review (accept / reject / correct) of extracted fields | Implemented (Contract Intelligence > Extracted fields) |
 | Proposal evaluation: per-category comparison against historical contracts | Implemented (Phase 3) |
 | Recorded outcomes and vendor performance derived from them | Implemented (Phase 4) |
-| Evidence-backed decision support and reporting | Not implemented (Phase 5) |
+| Evidence-gated recommendations and exportable reports | Implemented (Phase 5) |
 
 ## Features
 
@@ -54,6 +54,13 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 - Proposals can never carry an outcome, enforced in the service layer and by a database constraint.
 - The dashboard shows outcome *coverage* (how many ended agreements have been reviewed), not a performance score.
 
+### Decision support and reports (Phase 5)
+- **Recommendations are evidence-gated.** One is produced only when specific evidence supports it, and it always names that evidence: the clause it was read from, the comparison it came out of, or the sample of recorded outcomes behind it.
+- Three gated sources: comparison verdicts (a term with no verdict never becomes advice), risk rules (a "present" finding must quote the text it matched), and recorded outcomes (used only at or above 3 outcomes).
+- **What could not be assessed is reported too**, so you can tell "checked and fine" from "not checked".
+- Anything drawn from past outcomes is phrased as a correlation, never a cause.
+- **Export** the full report as a self-contained web page or Markdown: recommendations, gaps, vendor track record, the whole per-category comparison, risk findings and every extracted term with its page.
+
 ### Security & Access
 - Authentication with salted PBKDF2 hashing, login throttling and session-only browser credentials.
 - Every query is scoped by contract visibility; hidden contracts are indistinguishable from missing ones.
@@ -80,7 +87,7 @@ DealWise/
 │   │   │   ├── services/         # contracts, vendors, lifecycle, metrics, storage, evaluation
 │   │   │   ├── intelligence/     # ingestion, extraction, risks, Q&A, comparison
 │   │   │   ├── security/, ui/, devtools/
-│   │   └── tests/                # 392 tests
+│   │   └── tests/                # 425 tests
 │   ├── kotaemon/                 # upstream framework (retained)
 │   └── ktem/                     # upstream Gradio application framework (retained)
 ├── DEALWISE_AUDIT.md             # architecture, security review, resolved/outstanding issues
@@ -142,7 +149,7 @@ Optional: `python -m dealwise.devtools.seed_demo` adds labelled demo contracts (
 | 2 | Contract intelligence: ingestion, extraction with provenance, risks, cited Q&A | Core implemented |
 | 3 | Deal evaluation: compare a proposal with historical contracts | Implemented |
 | 4 | Historical outcomes and vendor performance from recorded outcomes | Implemented |
-| 5 | Evidence-backed decision support and reporting | Planned |
+| 5 | Evidence-gated decision support and reporting | Implemented |
 
 ## Important Notes
 

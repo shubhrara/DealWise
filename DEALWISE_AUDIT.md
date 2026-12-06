@@ -464,7 +464,42 @@ Covered by 50 tests (`test_outcomes.py`, `test_outcomes_ui.py`) plus 8 end-to-en
 the real-document corpus: the database constraint, cross-user isolation, the insufficient-data
 rule, currency separation, derived-not-cached behaviour, and proposals never being reviewable.
 
-## 18. Outstanding issues and next steps
+## 18. Phase 5 implementation: evidence-gated recommendations and reports
+
+Implemented in `intelligence/recommendations.py` and `services/report.py`, surfaced in the
+Deal Evaluation tab.
+
+**The gate.** A recommendation is emitted only when the evidence for it exists, and it always
+carries that evidence. There is no default advice and no fallback that guesses. Three sources,
+each gated differently:
+
+| Source | Gate |
+|---|---|
+| Comparison verdicts (Phase 3) | Only where a verdict was produced. A free-text term with no verdict never becomes advice |
+| Risk findings (Phase 2) | Only for rules mapped to an action; a `present` finding must carry the excerpt it matched, or it is dropped |
+| Recorded outcomes (Phase 4) | Only at or above `MIN_OUTCOME_SAMPLE` (3). Below that the vendor is reported as having no established track record, never as a bad one |
+
+**Gaps are first-class.** `RecommendationSet.gaps` records what could *not* be assessed and
+why: no comparable contract, too few outcomes, terms compared but not judged, no risk analysis.
+The report gives them their own section so a reader can tell "checked and fine" apart from
+"not checked".
+
+**Correlation, not cause.** Every statement derived from recorded outcomes says so explicitly
+("past delivery is correlated with future delivery, not a cause of it"), as section 5 requires.
+
+**Dates get a difference, not a verdict.** A later expiry is good value or unwanted lock-in
+depending on the deal, so date terms are classified `direct` and reported as a factual
+difference with no verdict — rather than being lumped in with free text.
+
+**Reports.** `ReportService` joins extraction, comparison, outcomes and recommendations into
+one document and exports it as Markdown or a self-contained HTML page (no scripts, no external
+requests, prints cleanly). All document-derived text is HTML-escaped; a test feeds a proposal
+containing `<script>` and asserts it cannot inject markup.
+
+Covered by 41 tests (`test_recommendations.py`, plus report tests in `test_evaluation_ui.py`)
+and 10 end-to-end checks over the real-document corpus.
+
+## 19. Outstanding issues and next steps
 
 | Area | Issue | Plan |
 |---|---|---|
