@@ -11,12 +11,26 @@ that only RANKS competing candidates (it is not a probability that the value is 
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from dataclasses import dataclass
 from datetime import date
 from typing import Callable
 
 from dealwise.intelligence.evidence import Page, normalize, sentence_around, sentence_with_context, tidy
 from dealwise.intelligence.schema import find_dates, parse_count
+
+
+@lru_cache(maxsize=512)
+def _flat(text: str) -> str:
+    """Line breaks replaced by single spaces, with the LENGTH PRESERVED.
+
+    Real contracts wrap clauses mid-phrase ("the courts of Hennepin\nCounty, Minnesota";
+    "shall not exceed Four\nHundred and Eighty Thousand"), which stops a pattern from
+    matching across the break. Flattening fixes every rule at once, and because the
+    substitution is one character for one, every offset still points at the same character
+    in the stored page text, so evidence excerpts stay exact.
+    """
+    return text.replace("\r", " ").replace("\n", " ")
 
 
 @dataclass
@@ -39,11 +53,11 @@ def _cand(key, value, page: Page, text, start, end, conf, idx=0) -> Candidate:
 def _scan(pages: list[Page], pattern: re.Pattern, key: str, conf: float, value=lambda m, t: None, first=True, flags=0):
     out = []
     for pg in pages:
-        for m in pattern.finditer(pg.text):
-            v = value(m, pg.text)
+        for m in pattern.finditer(_flat(pg.text)):
+            v = value(m, _flat(pg.text))
             if v is None:
                 continue
-            out.append(_cand(key, v, pg, pg.text, m.start(), m.end(), conf))
+            out.append(_cand(key, v, pg, _flat(pg.text), m.start(), m.end(), conf))
             if first:
                 return out
     return out
@@ -54,24 +68,52 @@ def _sentence_value(m, t):
 
 
 # ----------------------------------------------------------------------------- dates -------------
-_EFFECTIVE = re.compile(r"(?:effective\s+(?:as\s+of|date)|commenc\w+\s+(?:on|as\s+of)|dated\s+(?:as\s+of)?|"
-                        r"entered\s+into\s+(?:on|as\s+of)|made\s+(?:and\s+entered\s+into\s+)?(?:on|as\s+of))", re.I)
-_EXPIRY = re.compile(r"(?:expir\w+|expiration\s+date|end\s+date|(?:shall\s+)?terminates?\s+on|until|through)\b", re.I)
+# A contract states its EXECUTION date first, in the preamble ("entered into on 17 April"), and
+# its COMMENCEMENT date later, in the term clause ("shall commence on 1 May (the 'Effective
+# Date')"). Taking the first match therefore picks the signing date, which is a different fact
+# (it is stored separately as the contract's signed_date). Commencement wording outranks
+# execution wording wherever both appear, and an explicit "(the 'Effective Date')" label
+# outranks both.
+_EFF_STRONG = re.compile(r"(?:effective\s+(?:as\s+of|from)|effective\s+date\s*(?:of|is|:|shall\s+be)|"
+                         r"commenc\w+\s+(?:on|as\s+of)|shall\s+(?:begin|start|commence)\s+on|"
+                         r"(?:shall\s+)?takes?\s+effect\s+(?:on|from)|(?:begins?|starts?)\s+on)", re.I)
+_EFF_WEAK = re.compile(r"(?:dated\s+(?:as\s+of\s+)?|entered\s+into\s+(?:on|as\s+of)|"
+                       r"made\s+(?:and\s+entered\s+into\s+)?(?:on|as\s+of)|executed\s+on)", re.I)
+# Contracts label the start date in several ways; all of them are the same fact.
+_EFF_LABEL = re.compile(r"[(\s]the\s+[\"“]?(?:effective|commencement|start)\s+date[\"”]?", re.I)
+_EXPIRY = re.compile(r"(?:expir\w+|expiration\s+date|end\s+date|(?:shall\s+)?terminates?\s+on|"
+                     r"shall\s+end\s+on|(?:remain\s+in\s+force|continue)\s+until|"
+                     r"(?:completed|delivered|performed)\s+(?:no\s+later\s+than|by)|until|through)\b", re.I)
+
+
+def _dates_after(pattern: re.Pattern, pages: list[Page]):
+    """Every (page, match, date, end offset) the pattern introduces, in document order."""
+    for pg in pages:
+        for m in pattern.finditer(_flat(pg.text)):
+            found = find_dates(_flat(pg.text)[m.end(): m.end() + 90])
+            if found:
+                yield pg, m, found[0][0], m.end() + found[0][2]
 
 
 def _date_after(pattern: re.Pattern, key: str, conf: float, pages: list[Page]) -> list[Candidate]:
-    for pg in pages:
-        for m in pattern.finditer(pg.text):
-            window = pg.text[m.end(): m.end() + 90]
-            found = find_dates(window)
-            if found:
-                d: date = found[0][0]
-                return [_cand(key, d.isoformat(), pg, pg.text, m.start(), m.end() + found[0][2], conf)]
+    for pg, m, d, end in _dates_after(pattern, pages):
+        return [_cand(key, d.isoformat(), pg, _flat(pg.text), m.start(), end, conf)]
     return []
 
 
 def effective_date(pages, **_):
-    return _date_after(_EFFECTIVE, "effective_date", 0.8, pages)
+    """The date the agreement starts, not the date it was signed."""
+    best: tuple[float, object] | None = None
+    for strength, pattern in ((2.0, _EFF_STRONG), (1.0, _EFF_WEAK)):
+        for pg, m, d, end in _dates_after(pattern, pages):
+            score = strength
+            # "... on 1 May 2023 (the 'Effective Date')" is the clearest statement there is.
+            if _EFF_LABEL.search(_flat(pg.text)[end: end + 60]):
+                score += 2.0
+            if best is None or score > best[0]:
+                conf = 0.85 if score >= 2.0 else 0.6
+                best = (score, _cand("effective_date", d.isoformat(), pg, _flat(pg.text), m.start(), end, conf))
+    return [best[1]] if best else []
 
 
 def expiry_date(pages, **_):
@@ -80,16 +122,17 @@ def expiry_date(pages, **_):
 
 # --------------------------------------------------------------------------- renewal -------------
 _AUTO = re.compile(r"automatically\s+renew\w*|auto-?renew\w*|renew\w*\s+(?:automatically|for\s+successive)|"
-                   r"shall\s+renew\s+for", re.I)
+                   r"shall\s+renew\s+for|continue\s+automatically|"
+                   r"(?:continue|roll(?:s|ing)?\s+over)\s+(?:automatically\s+)?on\s+a\s+rolling", re.I)
 _NEG = re.compile(r"(?:not|no|nor|without)\s+(?:\w+\s+){0,3}$", re.I)
 
 
 def auto_renewal(pages, **_):
     for pg in pages:
-        for m in _AUTO.finditer(pg.text):
-            before = pg.text[max(0, m.start() - 40): m.start()]
+        for m in _AUTO.finditer(_flat(pg.text)):
+            before = _flat(pg.text)[max(0, m.start() - 40): m.start()]
             negated = bool(_NEG.search(before))
-            return [_cand("auto_renewal", not negated, pg, pg.text, m.start(), m.end(), 0.75)]
+            return [_cand("auto_renewal", not negated, pg, _flat(pg.text), m.start(), m.end(), 0.75)]
     return []
 
 
@@ -105,34 +148,54 @@ _SYM = {"$": "USD", "€": "EUR", "£": "GBP", "₹": "INR"}
 _STRONG = re.compile(r"total|aggregate|contract\s+(?:value|price|sum)|not\s+to\s+exceed|purchase\s+price|"
                      r"annual\s+fees?|consideration", re.I)
 _WEAK = re.compile(r"fees?|price|amount|charges?|payable|pay\b", re.I)
+# A figure followed by "per annum" / "each month" is a rate, not the value of the agreement.
+_RATE_TAIL = re.compile(r"\s*(?:per|each|a|an|/)\s*(?:annum|year|month|quarter|week|day|hour|user|seat)", re.I)
 
 
 def contract_value(pages, **_):
     best: tuple[float, Candidate] | None = None
     for pg in pages:
-        for m in _MONEY.finditer(pg.text):
+        for m in _MONEY.finditer(_flat(pg.text)):
             raw = m.group("a1") or m.group("a2") or m.group("a3")
             cur = m.group("c1") or m.group("c3") or _SYM[m.group("s")]
             try:
                 amount = float(raw.replace(",", ""))
             except ValueError:
                 continue
-            tail = pg.text[m.end(): m.end() + 2]
+            tail = _flat(pg.text)[m.end(): m.end() + 2]
             if amount < 1 or tail.strip().startswith("%"):
                 continue
-            sent = sentence_around(pg.text, m.start(), m.end())
+            flat = _flat(pg.text)
+            sent = sentence_around(flat, m.start(), m.end())
             score = 0.35 + (0.3 if _STRONG.search(sent) else 0.0) + (0.1 if _WEAK.search(sent) else 0.0)
             if m.group("s") == "$":
                 score -= 0.1  # "$" does not say which dollar
-            c = _cand("contract_value", {"amount": raw, "currency": cur}, pg, pg.text, m.start(), m.end(), round(score, 2))
+            # One sentence often holds a rate AND a total ("an annual charge of GBP 185,000 per
+            # annum, giving a total of GBP 555,000"). Both match the same sentence cues, so the
+            # amount standing nearest a "total"/"not to exceed" cue wins, and a figure that is
+            # explicitly a rate is pushed down.
+            near = min((abs(m.start() - (s.start() + flat.index(sent) if sent in flat else 0))
+                        for s in _STRONG.finditer(sent)), default=None)
+            if near is not None:
+                score += 0.12 if near <= 60 else 0.0
+            if _RATE_TAIL.match(flat[m.end(): m.end() + 24]):
+                score -= 0.25  # "per annum" / "per month": a rate, not the contract value
+            c = _cand("contract_value", {"amount": raw, "currency": cur}, pg, flat, m.start(), m.end(), round(score, 2))
             if best is None or c.confidence > best[0]:
                 best = (c.confidence, c)
     return [best[1]] if best else []
 
 
-_PAY = re.compile(r"\bnet\s+\d{1,3}\b|(?:payable|due)\s+within\s+\w+(?:\s*\(\d+\))?\s+(?:calendar\s+|business\s+)?days|"
-                  r"within\s+\w+(?:\s*\(\d+\))?\s+(?:calendar\s+|business\s+)?days\s+(?:of|after|from)\s+(?:the\s+)?"
-                  r"(?:date\s+of\s+)?(?:receipt\s+of\s+)?(?:the\s+)?invoice|invoices?\s+(?:shall\s+be\s+)?(?:paid|due|payable)", re.I)
+# Real invoicing clauses say "that invoice" / "such invoice", put words between "pay" and
+# "invoice" ("each correctly rendered and undisputed invoice"), spell the number out after
+# "net", and use "invoices are due" as often as "invoices shall be due".
+_PAY = re.compile(r"\bnet\s+(?:\d{1,3}|\w+(?:[- ]\w+)?\s*\(\d{1,3}\))\b|"
+                  r"(?:payable|due)\s+within\s+\w+(?:[- ]\w+)?(?:\s*\(\d+\))?\s+(?:calendar\s+|business\s+)?days|"
+                  r"within\s+\w+(?:[- ]\w+)?(?:\s*\(\d+\))?\s+(?:calendar\s+|business\s+)?days\s+(?:of|after|from)\s+"
+                  r"(?:the\s+)?(?:date\s+of\s+)?"
+                  # "...of receipt", "...of receipt of that invoice" and "...of the invoice" all occur
+                  r"(?:receipt(?:\s+of\s+(?:the|that|such|each|its)?\s*invoice)?|(?:the|that|such|each|its)?\s*invoice)|"
+                  r"invoices?\s+(?:shall\s+be\s+|are\s+|is\s+|will\s+be\s+)?(?:paid|due|payable)", re.I)
 
 
 def payment_terms(pages, **_):
@@ -148,36 +211,57 @@ _TERM_CTX = re.compile(r"for\s+convenience|for\s+cause|upon\s+(?:\w+\s+){0,2}not
 def termination_clauses(pages, **_):
     best = None
     for pg in pages:
-        for m in _TERM.finditer(pg.text):
-            sent = sentence_with_context(pg.text, m.start(), m.end())
+        for m in _TERM.finditer(_flat(pg.text)):
+            sent = sentence_with_context(_flat(pg.text), m.start(), m.end())
             score = len(_TERM_CTX.findall(sent))
             if score and (best is None or score > best[0]):
                 best = (score, pg, m, sent)
     if not best:
         return []
     _, pg, m, sent = best
-    return [_cand("termination_clauses", tidy(sent, 600), pg, pg.text, m.start(), m.end(), 0.65)]
+    return [_cand("termination_clauses", tidy(sent, 600), pg, _flat(pg.text), m.start(), m.end(), 0.65)]
 
 
 _PERIOD = re.compile(r"(?P<tok>\d{1,3}|[a-z]+(?:[- ][a-z]+)?)(?:\s*\((?P<dg>\d{1,3})\))?\s+"
                      r"(?:(?:calendar|business|working)\s+)?(?P<unit>days?|weeks?|months?)\b", re.I)
 _NOTICE_CTX = re.compile(r"terminat|cancel", re.I)  # termination notice only; non-renewal notice is a renewal term
+_RENEWAL_CTX = re.compile(r"renew|non-?renewal|extend\w*\s+term", re.I)
+_CONVENIENCE = re.compile(r"for\s+convenience|at\s+any\s+time|may\s+terminate", re.I)
 _UNIT_DAYS = {"day": 1, "week": 7, "month": 30}
 
 
 def notice_period_days(pages, **_):
+    """Notice required to TERMINATE, not notice required to stop a renewal.
+
+    A contract usually states both ("90 days' notice of non-renewal" in the term clause,
+    "60 days' notice to terminate for convenience" in the termination clause). Taking the
+    first number found picks whichever happens to come first on the page, which understates
+    or overstates how hard the agreement is to exit, so candidates are scored instead.
+    """
+    best: tuple[float, object] | None = None
     for pg in pages:
-        for m in re.finditer(r"\bnotice\b", pg.text, re.I):
-            sent = sentence_with_context(pg.text, m.start(), m.end())
+        for m in re.finditer(r"\bnotice\b", _flat(pg.text), re.I):
+            sent = sentence_with_context(_flat(pg.text), m.start(), m.end())
             if not _NOTICE_CTX.search(sent):
                 continue
+            renewal, terminates = bool(_RENEWAL_CTX.search(sent)), bool(re.search(r"terminat", sent, re.I))
+            if renewal and not terminates:
+                continue  # a pure non-renewal notice: that is a renewal term, not this field
+            score = 1.0
+            if terminates and not renewal:
+                score += 1.0           # unambiguously about termination
+            if _CONVENIENCE.search(sent):
+                score += 0.5           # termination for convenience is the usual exit route
             for pm in _PERIOD.finditer(sent):
                 n = parse_count(pm.group("dg") or pm.group("tok"))
                 if n is None:
                     continue
                 days = n * _UNIT_DAYS[pm.group("unit").lower().rstrip("s")]
-                return [_cand("notice_period_days", days, pg, pg.text, m.start(), m.end(), 0.7)]
-    return []
+                if best is None or score > best[0]:
+                    best = (score, _cand("notice_period_days", days, pg, _flat(pg.text),
+                                         m.start(), m.end(), 0.7))
+                break
+    return [best[1]] if best else []
 
 
 # -------------------------------------------------------------------------- clauses -------------
@@ -189,7 +273,8 @@ def _first_sentence(key, pattern, conf):
 
 liability_limitation = _first_sentence(
     "liability_limitation",
-    r"limitation\s+of\s+liability|in\s+no\s+event\s+shall|aggregate\s+liability|liability\s+(?:shall|will)\s+not\s+exceed|"
+    r"limitation\s+of\s+liability|in\s+no\s+event\s+shall|aggregate\s+liability|"
+    r"(?:total|aggregate|overall|maximum)\s+liability|liability[^.]{0,40}?(?:shall|will)\s+not\s+exceed|"
     r"(?:shall|will)\s+not\s+be\s+liable\s+for\s+(?:any\s+)?(?:indirect|consequential|special)", 0.7)
 indemnification = _first_sentence("indemnification", r"indemnif\w+", 0.7)
 confidentiality = _first_sentence(
@@ -205,10 +290,16 @@ def _picked(m) -> str:
     return re.sub(r"\s+", " ", val).strip(" .,")
 _GOV = re.compile(rf"governed\s+by(?:\s+and\s+(?:construed|interpreted)\s+(?:in\s+accordance\s+)?with)?\s+the\s+laws?\s+of\s+(?:the\s+)?{_place('j1')}|"
                   rf"governing\s+law\s*[:\-]\s*{_place('j2')}")
-_JUR = re.compile(rf"(?:exclusive\s+|non-exclusive\s+)?jurisdiction\s+of\s+(?:the\s+)?(?:(?:state\s+and\s+federal\s+)?courts?\s+(?:of|in|located\s+in|sitting\s+in)\s+)?(?:the\s+)?{_place('j1')}|"
-                  rf"venue\s+(?:shall\s+be|lies|will\s+be)\s+(?:in|at)\s+(?:the\s+)?{_place('j2')}|"
-                  rf"arbitration[^.]{{0,60}}?(?:seated\s+in|in|at)\s+{_place('j3')}|"
-                  rf"courts?\s+(?:of|in|located\s+in|sitting\s+in)\s+(?:the\s+)?{_place('j4')}(?=\s+(?:shall|will|have|has)\b)")
+# A place can be written with commas ("Hennepin County, Minnesota"; "the Borough of Manhattan,
+# City of New York"), and the clause often puts the word "jurisdiction" LAST
+# ("the courts of X shall have exclusive jurisdiction"), so that shape needs its own pattern.
+_PLACE_COMMAS = r"[A-Z][A-Za-z.&' -]{2,60}(?:,\s*[A-Z][A-Za-z.&' -]{2,40}){0,2}"
+_JUR = re.compile(rf"(?i:(?:exclusive\s+|non-exclusive\s+)?jurisdiction\s+of\s+(?:the\s+)?(?:(?:state\s+and\s+federal\s+)?courts?\s+(?:of|in|at|located\s+in|sitting\s+in)\s+)?(?:the\s+)?){_place('j1')}|"
+                  rf"(?i:venue\s+(?:shall\s+be|lies|will\s+be)\s+(?:in|at)\s+(?:the\s+)?){_place('j2')}|"
+                  rf"(?i:arbitration[^.]{{0,60}}?(?:seated\s+in|in|at)\s+){_place('j3')}|"
+                  rf"(?i:courts?\s+(?:of|in|at|located\s+in|sitting\s+in)\s+(?:the\s+)?)(?P<j5>{_PLACE_COMMAS})"
+                  rf"(?i:\s+(?:shall|will)\s+have\s+(?:exclusive\s+|non-exclusive\s+)?jurisdiction)|"
+                  rf"(?i:courts?\s+(?:of|in|at|located\s+in|sitting\s+in)\s+(?:the\s+)?){_place('j4')}(?=(?i:\s+(?:shall|will|have|has)\b))")
 
 
 def governing_law(pages, **_):
@@ -226,11 +317,11 @@ _PARTIES = re.compile(r"between\s+(?P<a>[A-Z][^,;()\n]{1,100}?)(?:,?\s*(?:a|an)\
 
 def parties(pages, **_):
     for pg in pages[:2]:
-        for m in _PARTIES.finditer(pg.text):
+        for m in _PARTIES.finditer(_flat(pg.text)):
             a, b = (re.sub(r"\s+", " ", m.group(k)).strip(" .,") for k in ("a", "b"))
             if re.search(r"\b(parties|terms|conditions|schedule)\b", a + " " + b, re.I) or a.lower() == b.lower():
                 continue
-            return [_cand("parties", [a, b], pg, pg.text, m.start(), m.end(), 0.6)]
+            return [_cand("parties", [a, b], pg, _flat(pg.text), m.start(), m.end(), 0.6)]
     return []
 
 
@@ -269,7 +360,7 @@ def contract_type(pages, **_):
     if not pages:
         return []
     pg = pages[0]
-    head = pg.text[:800]
+    head = _flat(pg.text)[:800]
     for pat, label in _TYPES:
         m = re.search(pat, head, re.I)
         if m:
@@ -306,9 +397,9 @@ def vendor(pages, vendor_name: str | None = None, **_):
         patterns += [words_pattern(words, 0), words_pattern([words[0].upper()], 0)]
     for pg in pages:
         for pat in patterns:
-            m = pat.search(pg.text)
+            m = pat.search(_flat(pg.text))
             if m:
-                return [_cand("vendor", vendor_name, pg, pg.text, m.start(), m.end(), 0.7)]
+                return [_cand("vendor", vendor_name, pg, _flat(pg.text), m.start(), m.end(), 0.7)]
     return []
 
 
@@ -320,8 +411,8 @@ _OBLIG = re.compile(r"\b(?:shall|must|agrees?\s+to|is\s+required\s+to)\s+(?:\w+\
 def obligations(pages, limit: int = 8, **_):
     out, seen = [], set()
     for pg in pages:
-        for m in _OBLIG.finditer(pg.text):
-            sent = tidy(sentence_around(pg.text, m.start(), m.end()), 400)
+        for m in _OBLIG.finditer(_flat(pg.text)):
+            sent = tidy(sentence_around(_flat(pg.text), m.start(), m.end()), 400)
             key = normalize(sent)
             if key in seen or len(sent) < 25:
                 continue
