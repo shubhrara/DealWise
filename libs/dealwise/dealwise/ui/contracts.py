@@ -3,7 +3,9 @@ from datetime import date
 
 import gradio as gr
 from dealwise import config
-from dealwise.constants import RELATION_TYPES, STATUS_SCHEDULED, STATUS_SUPERSEDED, STATUSES
+from dealwise.constants import (
+    RELATION_TYPES, ROLE_HISTORICAL, ROLE_PROPOSAL, STATUS_SCHEDULED, STATUS_SUPERSEDED, STATUSES,
+)  # fmt: skip
 from dealwise.db import get_engine
 from dealwise.security.context import Unauthenticated
 from dealwise.services import ContractFilters, ContractService, VendorService
@@ -27,6 +29,8 @@ VIEWS = {"Current agreements": "current", "All documents (incl. amendments, supe
 RELATION_LABELS = {"original": "Original agreement", "amendment": "Amendment",
                    "renewal": "Renewal", "revision": "Revised version (replaces another)"}
 VIS_CHOICES = [("Everyone in the organisation", "organization"), ("Only me (and administrators)", "private")]
+ROLE_LABELS = [("Signed / historical agreement", ROLE_HISTORICAL),
+               ("Proposal being considered (kept out of dashboard figures)", ROLE_PROPOSAL)]
 
 # Order MUST match the creation order of components in build_form().
 FORM_FIELDS = ["title", "vendor", "force_new", "client", "category", "department", "status",
@@ -145,6 +149,10 @@ class ContractsPage(BasePage):
                 with gr.Row():
                     self.up_rel = gr.Radio(label="This upload is", choices=[(RELATION_LABELS[r], r) for r in RELATION_TYPES], value="original")
                     self.up_parent = gr.Dropdown(label="...linked to existing contract", choices=[], info="Needed for amendments, renewals and revisions")
+                self.up_role = gr.Radio(
+                    label="Document role", choices=ROLE_LABELS, value=ROLE_HISTORICAL,
+                    info="Proposals are kept out of every dashboard figure and are the documents "
+                         "you can evaluate against your historical contracts.")
                 self.btn_upload = gr.Button("Save contract", variant="primary")
                 self.up_status = gr.Markdown("")
 
@@ -347,7 +355,7 @@ class ContractsPage(BasePage):
         lines += av.notes
         return "\n\n".join(lines)
 
-    def upload(self, user_id, file_path, rel, parent, *vals):
+    def upload(self, user_id, file_path, rel, parent, role, *vals):
         vals = dict(zip(FORM_FIELDS, vals))
         if not file_path:
             return "**Choose a file first.**", gr.update(), gr.update()
@@ -358,14 +366,17 @@ class ContractsPage(BasePage):
             v = svc.create_contract(
                 file_path=file_path, original_filename=os.path.basename(file_path), title=title or "",
                 vendor_name=vals["vendor"], force_new_vendor=vals["force_new"],
-                relation_type=rel, parent_contract_id=parent or None, **changes,
+                relation_type=rel, parent_contract_id=parent or None,
+                role=role or ROLE_HISTORICAL, **changes,
             )
         except DealWiseError as exc:
             return f"**Not saved:** {exc}", gr.update(), gr.update()
         except Exception as exc:
             warn(exc)
             return "**Not saved.** See the notification for details.", gr.update(), gr.update()
-        return f"Saved **{v.c.title}** as {v.lifecycle.lower()}. Find it in the Repository tab.", gr.update(value=None), "ok"
+        where = ("Evaluate it in the **Deal Evaluation** tab." if (role or ROLE_HISTORICAL) == ROLE_PROPOSAL
+                 else "Find it in the Repository tab.")
+        return f"Saved **{v.c.title}** as {v.lifecycle.lower()}. {where}", gr.update(value=None), "ok"
 
     def clear_add_form(self, flag):
         if flag != "ok":
@@ -417,7 +428,8 @@ class ContractsPage(BasePage):
                               outputs=[self.active_md])
 
         flag = gr.State("")
-        add_inputs = [self._app.user_id, self.up_file, self.up_rel, self.up_parent, *self.add_form.values()]
+        add_inputs = [self._app.user_id, self.up_file, self.up_rel, self.up_parent, self.up_role,
+                      *self.add_form.values()]
         self.btn_upload.click(self.upload, inputs=add_inputs,
                               outputs=[self.up_status, self.up_file, flag]).then(
             self.clear_add_form, inputs=[flag], outputs=list(self.add_form.values())

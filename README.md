@@ -6,7 +6,7 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 
 ## Project Status
 
-**Phase 1 (Foundation): implemented and stabilised. Phase 2 (Contract Intelligence): core implemented and security-remediated.**
+**Phase 1 (Foundation): implemented and stabilised. Phase 2 (Contract Intelligence): implemented and security-remediated. Phase 3 (Deal Evaluation): implemented.**
 
 | Capability | Status |
 |---|---|
@@ -18,8 +18,9 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 | AI-assisted extraction and answers (optional, opt-in, evidence-checked) | Implemented; **needs a configured model and has not been run against a live provider** |
 | Risk screening (evidence-based, 14 rules incl. missing clauses) | Implemented |
 | Question answering on one contract, with page citations | Implemented |
-| Human review (accept / reject / correct) of extracted fields | Service layer only; no UI yet (partial) |
-| Cross-contract search and comparison, deal evaluation, outcomes, decision support | Not implemented (Phases 3-5) |
+| Human review (accept / reject / correct) of extracted fields | Implemented (Contract Intelligence > Extracted fields) |
+| Proposal evaluation: per-category comparison against historical contracts | Implemented (Phase 3) |
+| Outcomes, vendor performance, decision support and reporting | Not implemented (Phases 4-5) |
 
 ## Features
 
@@ -34,6 +35,14 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 - **Rules first, AI optional.** The default mode runs entirely on your server. AI-assisted mode sends text to the configured model only if you choose it, and, for non-local models, confirm each time (`DEALWISE_EXTERNAL_LLM`: `confirm` | `deny` | `allow`). Model replies are parsed strictly, the contract is treated as untrusted input, and invented quotations are rejected.
 - **Risk screening.** Auto-renewal, long notice periods, one-sided termination, unlimited liability, unilateral price changes, broad indemnities, vague wording, and missing essential clauses. Each finding explains why it was flagged and cites its source. *Not legal advice.*
 - **Questions about a contract.** Answers come from verified fields, quoted passages, or an AI answer that must cite passages that were actually supplied. If nothing relevant exists the answer says so.
+- **Human review.** Accept, reject or correct any extracted value. Rejected values stop being used as facts (including by Q&A); corrections are kept alongside the original with their history.
+
+### Deal Evaluation (Phase 3)
+- **Upload a proposal.** Set a document's role to *Proposal* when adding it. Proposals are kept out of every dashboard figure, count and total.
+- **Comparable contracts are found for you**, ranked by vendor, category, currency, value proximity and recency, with the reason for each match shown. Retrieval is filtered to historical documents you are allowed to see, in the query itself.
+- **Terms are compared per category** (financial, payment, term and renewal, termination, liability, legal, obligations) and are never reduced to a single score.
+- **Every term is classified** as directly comparable, comparable with caveats, or not comparable. A term that is missing on either side is reported as missing, never guessed.
+- **Verdicts carry their reasoning and evidence.** Each favourable/unfavourable/similar verdict states why, and names the pages it was read from. Currencies are never converted, and free-text clauses are shown side by side without a verdict.
 
 ### Security & Access
 - Authentication with salted PBKDF2 hashing, login throttling and session-only browser credentials.
@@ -58,10 +67,10 @@ DealWise/
 │   ├── dealwise/                 # the DealWise product
 │   │   ├── dealwise/
 │   │   │   ├── db/               # tables (dw_*) and migrations
-│   │   │   ├── services/         # contracts, vendors, lifecycle, metrics, storage
-│   │   │   ├── intelligence/     # ingestion, extraction, risks, Q&A, model adapter
+│   │   │   ├── services/         # contracts, vendors, lifecycle, metrics, storage, evaluation
+│   │   │   ├── intelligence/     # ingestion, extraction, risks, Q&A, comparison
 │   │   │   ├── security/, ui/, devtools/
-│   │   └── tests/                # 274 tests
+│   │   └── tests/                # 312 tests
 │   ├── kotaemon/                 # upstream framework (retained)
 │   └── ktem/                     # upstream Gradio application framework (retained)
 ├── DEALWISE_AUDIT.md             # architecture, security review, resolved/outstanding issues
@@ -121,7 +130,7 @@ Optional: `python -m dealwise.devtools.seed_demo` adds labelled demo contracts (
 |---|---|---|
 | 1 | Foundation: repository, vendors, dashboard, lifecycle, access control | Implemented and stabilised |
 | 2 | Contract intelligence: ingestion, extraction with provenance, risks, cited Q&A | Core implemented |
-| 3 | Deal evaluation: compare a proposal with historical contracts | Planned |
+| 3 | Deal evaluation: compare a proposal with historical contracts | Implemented |
 | 4 | Historical outcomes and vendor performance from recorded outcomes | Planned |
 | 5 | Evidence-backed decision support and reporting | Planned |
 
