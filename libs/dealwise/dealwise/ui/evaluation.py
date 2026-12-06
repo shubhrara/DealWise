@@ -3,6 +3,8 @@ signed-in user may see, per category, with the evidence behind every verdict."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import gradio as gr
 from dealwise import config
 from dealwise.constants import ROLE_PROPOSAL
@@ -11,6 +13,7 @@ from dealwise.intelligence import DISCLAIMER
 from dealwise.security.context import Unauthenticated
 from dealwise.services import ContractService
 from dealwise.services.evaluation import EvaluationService
+from dealwise.services.report import ReportService
 from ktem.app import BasePage
 
 from .common import SIGN_IN_MSG, get_ctx, table_rows, warn
@@ -44,8 +47,16 @@ class EvaluationPage(BasePage):
             self.proposal = gr.Dropdown(label="Proposal", choices=[], scale=4,
                                         info="Upload a document with role 'Proposal' in Contracts > Add contract")
             self.btn_refresh = gr.Button("Refresh list", scale=0)
-        self.btn_evaluate = gr.Button("Evaluate against historical contracts", variant="primary")
+        with gr.Row():
+            self.btn_evaluate = gr.Button("Evaluate against historical contracts", variant="primary")
+            self.fmt = gr.Radio(label="Report format", choices=[("Web page", "html"),
+                                                                ("Markdown", "md")],
+                                value="html", scale=0)
+            self.btn_report = gr.Button("Build full report", scale=0)
         self.status = gr.Markdown("")
+        self.report_md = gr.Markdown("")
+        self.report_file = gr.File(label="Download the report", visible=False,
+                                   interactive=False)
         gr.Markdown("### Reference contracts used")
         self.refs = gr.Dataframe(headers=REF_HEADERS, interactive=False, wrap=True,
                                  elem_classes="dw-table")
@@ -122,6 +133,45 @@ class EvaluationPage(BasePage):
         return ["\n\n".join(summary), table_rows(ref_rows, len(REF_HEADERS)),
                 table_rows(term_rows, len(TERM_HEADERS))]
 
+    def build_report(self, user_id, proposal_id, fmt):
+        """Full report: comparison + vendor track record + evidence-gated recommendations."""
+        if not proposal_id:
+            gr.Warning("Choose a proposal first.")
+            return ["", gr.update(visible=False)]
+        try:
+            ctx = get_ctx(self._app, user_id)
+            svc = ReportService(get_engine(), ctx, config.storage_root())
+            report = svc.build(proposal_id)
+            path = svc.export(proposal_id, fmt or "html", Path(config.download_dir()))
+        except Exception as exc:
+            warn(exc)
+            return ["", gr.update(visible=False)]
+
+        recs = report.recommendations
+        lines = [f"### Report for **{report.proposal_title}**", ""]
+        if recs.recommendations:
+            counts = recs.counts
+            lines.append("**Recommendations** (" + ", ".join(
+                f"{counts[p]} {p}" for p in ("high", "medium", "low") if counts.get(p)) + "):")
+            lines.append("")
+            for r in recs.by_priority():
+                lines.append(f"- **{r.headline}** _({r.priority})_ — {r.detail}")
+                for e in r.evidence:
+                    lines.append(f"    - evidence: {e.description} — from {e.cite()}")
+        else:
+            lines.append("**No recommendation is supported by the available evidence.** "
+                         "That is not the same as no concerns — see the gaps below.")
+        lines.append("")
+        if recs.gaps:
+            lines.append("**What could not be assessed:**")
+            lines.append("")
+            for g in recs.gaps:
+                lines.append(f"- *{g.topic}* — {g.reason}")
+        lines.append("")
+        lines.append("The downloadable report also carries the full comparison, the vendor's "
+                     "recorded track record, the risk findings and every extracted term.")
+        return ["\n".join(lines), gr.update(value=str(path), visible=True)]
+
     # ---------------------------------------------------------------- wiring -----------------
     def on_subscribe_public_events(self):
         d = {"fn": self.refresh, "inputs": [self._app.user_id, self.proposal],
@@ -136,3 +186,6 @@ class EvaluationPage(BasePage):
         self.tab.select(**args)
         self.btn_evaluate.click(self.evaluate, inputs=[self._app.user_id, self.proposal],
                                 outputs=self._outs())
+        self.btn_report.click(self.build_report,
+                              inputs=[self._app.user_id, self.proposal, self.fmt],
+                              outputs=[self.report_md, self.report_file])

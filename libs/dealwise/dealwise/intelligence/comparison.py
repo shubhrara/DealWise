@@ -22,7 +22,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 from dealwise.intelligence.schema import (
-    KIND_BOOL, KIND_DAYS, KIND_MONEY, SPEC_BY_KEY, display,
+    KIND_BOOL, KIND_DATE, KIND_DAYS, KIND_MONEY, SPEC_BY_KEY, display,
 )  # fmt: skip
 
 # ---------------------------------------------------------------- categories ------------------
@@ -329,7 +329,37 @@ def _compare_text(t: TermComparison) -> None:
                 "DealWise does not interpret legal wording.")
 
 
-_RULES = {KIND_MONEY: _compare_money, KIND_DAYS: _compare_days, KIND_BOOL: _compare_bool}
+def _compare_date(t: TermComparison) -> None:
+    """Dates are directly comparable, but neither is inherently better.
+
+    Calling a date 'free text' would be wrong, and calling a later expiry 'favourable' would
+    be a judgement DealWise cannot support: a longer term is good value or unwanted lock-in
+    depending on the deal. The difference is stated as a fact, with no verdict.
+    """
+    try:
+        p = date.fromisoformat(str(t.proposal.value))
+        r = date.fromisoformat(str(t.reference.value))
+    except (TypeError, ValueError):
+        t.comparability = "none"
+        t.caveat = "One side has no machine-readable date."
+        return
+    t.comparability = "direct"
+    days = (p - r).days
+    if days == 0:
+        t.reason = f"Both are {p.isoformat()}."
+        return
+    later = "later" if days > 0 else "earlier"
+    span = abs(days)
+    human = f"{span} day(s)" if span < 90 else f"about {span / 365:.1f} year(s)"
+    t.reason = (f"The proposal's {t.label.lower()} is {human} {later} than the reference "
+                f"({p.isoformat()} against {r.isoformat()}). Evidence: "
+                f"{_evidence_note(t.proposal, t.reference)}.")
+    t.caveat = ("Stated as a difference only: a later or earlier date is neither good nor bad "
+                "on its own.")
+
+
+_RULES = {KIND_MONEY: _compare_money, KIND_DAYS: _compare_days, KIND_BOOL: _compare_bool,
+          KIND_DATE: _compare_date}
 
 
 def compare_field(field_key: str, category: str, proposal: Side, reference: Side) -> TermComparison:

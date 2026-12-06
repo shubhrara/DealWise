@@ -104,3 +104,49 @@ def test_evaluate_a_proposal_of_another_user_shows_nothing(page, svc_for, intel,
     intel(bob)[1].run(prop.id)
     out = page.evaluate(carol.user_id, prop.id)
     assert "Bob proposal" not in str(out)
+
+
+# ---------------------------------------------------------------- Phase 5: report -------------
+def test_build_report_summarises_and_offers_a_download(page, ready, admin, tmp_path, monkeypatch):
+    monkeypatch.setattr("dealwise.config.download_dir", lambda: tmp_path)
+    _, prop = ready
+    md, file_update = page.build_report(admin.user_id, prop.id, "html")
+    assert "Renewal Proposal" in md
+    assert "What could not be assessed" in md
+    assert file_update["visible"] is True
+    from pathlib import Path
+    out = Path(file_update["value"])
+    assert out.exists() and out.suffix == ".html"
+    assert "Deal evaluation" in out.read_text(encoding="utf-8")
+
+
+def test_report_markdown_format_is_offered_too(page, ready, admin, tmp_path, monkeypatch):
+    monkeypatch.setattr("dealwise.config.download_dir", lambda: tmp_path)
+    _, prop = ready
+    _, file_update = page.build_report(admin.user_id, prop.id, "md")
+    from pathlib import Path
+    assert Path(file_update["value"]).suffix == ".md"
+
+
+def test_report_without_a_selection_warns_and_offers_no_file(page, admin):
+    md, file_update = page.build_report(admin.user_id, None, "html")
+    assert md == "" and file_update["visible"] is False
+
+
+def test_report_states_the_vendor_gap_when_no_outcomes_exist(page, ready, admin, tmp_path,
+                                                              monkeypatch):
+    monkeypatch.setattr("dealwise.config.download_dir", lambda: tmp_path)
+    _, prop = ready
+    md, _ = page.build_report(admin.user_id, prop.id, "html")
+    assert "No outcomes have been recorded" in md
+
+
+def test_report_for_another_users_proposal_shows_nothing(page, svc_for, intel, bob, carol,
+                                                          add_doc, tmp_path, monkeypatch):
+    monkeypatch.setattr("dealwise.config.download_dir", lambda: tmp_path)
+    prop = add_doc(svc_for(bob), PROPOSAL_PAGES, title="Bob secret proposal", role=ROLE_PROPOSAL,
+                   visibility="private", start_date="2026-01-01")
+    intel(bob)[0].ingest(prop.id)
+    intel(bob)[1].run(prop.id)
+    md, file_update = page.build_report(carol.user_id, prop.id, "html")
+    assert md == "" and file_update["visible"] is False
