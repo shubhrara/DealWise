@@ -27,6 +27,19 @@ def default_admin_in_use(engine=None) -> bool:
     return bool(row) and verify_password(DEFAULT_ADMIN_PASSWORD, row[0])
 
 
+def apply_admin_guards(app) -> None:
+    """Wrap inherited admin handlers (LLM, embedding, index, etc.) with server-side
+    admin checks. Must be called after ``app.ui()`` but before ``register_events()``
+    so the patched methods are what Gradio's ``.click()`` captures."""
+    try:
+        from dealwise.security.admin_guards import patch_resources_tab
+        n = patch_resources_tab(app)
+        if n:
+            log.info("Applied admin guards to %d inherited resource handlers.", n)
+    except Exception as exc:
+        log.warning("Could not apply admin guards: %s", exc)
+
+
 def run_startup_checks(user_management_enabled: bool) -> None:
     engine = get_engine()
     init_db(engine)

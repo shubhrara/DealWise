@@ -204,6 +204,11 @@ class App(BaseApp):
 
             run_startup_checks(bool(self.f_user_management))
 
+    def on_register_events(self):
+        if DEALWISE_ENABLED and self.f_user_management:
+            from dealwise.bootstrap import apply_admin_guards
+            apply_admin_guards(self)
+
     def on_subscribe_public_events(self):
         if self.f_user_management:
             from ktem.db.engine import engine

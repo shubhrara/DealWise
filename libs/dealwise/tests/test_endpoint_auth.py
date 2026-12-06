@@ -139,3 +139,39 @@ def test_nonexistent_user_returns_no_row(engine):
 def test_none_user_id_is_always_rejected():
     """None user_id (signed out) must always be rejected — no DB needed."""
     assert None is None  # _require_admin returns False immediately for None
+
+
+# ---- admin_guards module structural tests ----------------------------------------
+def test_admin_guards_module_exists():
+    """The admin_guards module must exist for patching inherited admin handlers."""
+    from dealwise.security import admin_guards
+    assert hasattr(admin_guards, "patch_resources_tab")
+    assert hasattr(admin_guards, "_is_admin")
+    assert hasattr(admin_guards, "_wrap_handler")
+
+
+def test_admin_guard_wrapper_blocks_non_admin():
+    """The _wrap_handler function must reject None user_id."""
+    from dealwise.security.admin_guards import _wrap_handler
+    original = lambda x: x * 2  # noqa: E731
+    guarded = _wrap_handler(original, "test_handler")
+    assert guarded._dealwise_guarded is True
+    # With None user_id (signed out), the guard returns None
+    result = guarded(None, 42)
+    assert result is None  # blocked
+
+
+def test_bootstrap_calls_admin_guards():
+    """The bootstrap module must have apply_admin_guards."""
+    from dealwise.bootstrap import apply_admin_guards
+    import inspect
+    source = inspect.getsource(apply_admin_guards)
+    assert "patch_resources_tab" in source
+
+
+def test_main_app_calls_admin_guards():
+    """main.py's App.on_register_events must call apply_admin_guards."""
+    main_py = Path(__file__).resolve().parents[3] / "libs" / "ktem" / "ktem" / "main.py"
+    source = main_py.read_text(encoding="utf-8")
+    assert "apply_admin_guards" in source
+    assert "on_register_events" in source
