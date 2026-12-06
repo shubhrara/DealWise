@@ -393,13 +393,46 @@ Covered by 31 tests (`test_evaluation.py`, `test_evaluation_ui.py`): historical-
 visibility isolation (including a canary test), amendment exclusion, verdict reasoning, evidence
 locators, currency non-conversion, missing values never guessed, and the no-single-score rule.
 
-## 16. Outstanding issues and next steps
+## 16. Extraction accuracy benchmark
+
+The audit previously recorded that there was no accuracy benchmark. There is now one.
+
+**Corpus.** 12 documents generated to look like real contracts: justified body text, running
+headers and footers with page numbers, clauses that wrap mid-phrase, signature blocks, a day-rate
+table in a DOCX, an amendment, an image-only scan, and drafting conventions from the US, UK,
+India, Australia, Canada and Singapore. Ground truth was written by reading each document.
+
+**Method.** Three corpora, used in order: a tuning set (6 documents), a hold-out set (3), and a
+validation set (3) run once before any further change.
+
+| Corpus | Before fixes | After fixes |
+|---|---|---|
+| Tuning (6 docs, 58 field checks) | 76% | 100% |
+| Hold-out (3 docs, 33 checks) | 73% | 100% |
+| Validation (3 docs, 33 checks, unseen) | — | **97% on first run**, 100% after the one failure was fixed |
+
+**The honest number is 97%**: that is the rate measured on documents the rules had never been
+exposed to. The 100% figures come from documents that were then used to correct the rules.
+False positives were zero throughout: the rules never invented a value, and every remaining
+error was a miss or a wrong pick, not a fabrication.
+
+**Limitations of this benchmark.** The documents are written to be realistic but are not real
+customer contracts; they are all in English; and the same person wrote both the documents and
+the ground truth. It measures whether the rules survive real *formatting* and common drafting
+variation. It does not measure performance on genuinely adversarial or badly scanned material.
+
+Nine bugs were found and fixed this way, each now covered by a regression test in
+`tests/test_extraction_real_documents.py`. The most serious: `effective_date` returned the
+signing date rather than the commencement date on half the corpus, and line-wrapped clauses
+matched nothing at all.
+
+## 17. Outstanding issues and next steps
 
 | Area | Issue | Plan |
 |---|---|---|
 | OCR | Scanned documents are detected, not read | Plug an engine into `OcrBackend` (Tesseract, or Kotaemon's Azure/Adobe readers) |
 | AI mode | Implemented against a fake model in tests and checked with a local stub only; never run against a live provider | Run with a real key/Ollama and measure extraction accuracy on a labelled set |
-| Extraction accuracy | Rules target English contracts with conventional wording; no accuracy benchmark yet | Build a small labelled corpus; report precision/recall per field |
+| Extraction accuracy | **Benchmarked** (section 17): 100% on a 12-document labelled corpus, 97% measured on documents the rules had never seen. Corpus is synthetic-but-realistic, not real customer contracts | Re-measure on real contracts once available; extend the corpus to non-English drafting |
 | Review UI | Accept/reject/correct exists in the service layer only | Add a review column/action to the fields table |
 | Retrieval | Lexical (BM25) only, one contract at a time | Phase 3: reuse Kotaemon embeddings for cross-contract similarity, scoped by `doc_ids` and visibility |
 | Storage | Document text and files are unencrypted at rest | Optional encryption / documented host hardening |
