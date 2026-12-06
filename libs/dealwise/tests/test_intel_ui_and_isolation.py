@@ -87,6 +87,48 @@ def test_selection_does_not_leak_across_users_or_sign_out(page, svc_for, bob, ca
         assert CANARY not in str(call())
 
 
+# ------------------------------------------------------------------ field review ----------------
+def test_review_field_through_ui_handler(page, svc_for, admin, add_doc, engine):
+    c = add_doc(svc_for(admin), SAMPLE_PAGES)
+    page.extract_text(admin.user_id, c.id)
+    page.analyse(admin.user_id, c.id, ui_mod.MODE_RULES, False)
+    # Find the governing law field ID from the table
+    ext = ExtractionService(engine, admin)
+    fields = ext.list_fields(c.id)
+    gl = next(f for f in fields if f.key == "governing_law")
+    assert gl.review_status == "unreviewed"
+    # Accept it through the UI handler
+    out = page.submit_review(admin.user_id, c.id, gl.id, "accepted", "")
+    assert "accepted" in str(out[1])  # the fields table now shows "(accepted)"
+    # Verify via the service layer
+    reviewed = next(f for f in ext.list_fields(c.id) if f.key == "governing_law")
+    assert reviewed.review_status == "accepted"
+
+
+def test_review_reject_then_qa_uses_extractive_instead(page, svc_for, admin, add_doc, engine):
+    c = add_doc(svc_for(admin), SAMPLE_PAGES)
+    page.extract_text(admin.user_id, c.id)
+    page.analyse(admin.user_id, c.id, ui_mod.MODE_RULES, False)
+    ext = ExtractionService(engine, admin)
+    np_ = next(f for f in ext.list_fields(c.id) if f.key == "notice_period_days")
+    page.submit_review(admin.user_id, c.id, np_.id, "rejected", "")
+    qa = QAService(engine, admin)
+    a = qa.ask(c.id, "What is the termination notice period?")
+    assert a.mode == "extractive"  # rejected field is not used
+
+
+def test_review_correct_stores_new_value(page, svc_for, admin, add_doc, engine):
+    c = add_doc(svc_for(admin), SAMPLE_PAGES)
+    page.extract_text(admin.user_id, c.id)
+    page.analyse(admin.user_id, c.id, ui_mod.MODE_RULES, False)
+    ext = ExtractionService(engine, admin)
+    cv = next(f for f in ext.list_fields(c.id) if f.key == "contract_value")
+    page.submit_review(admin.user_id, c.id, cv.id, "corrected", "250000")
+    corrected = next(f for f in ext.list_fields(c.id) if f.key == "contract_value")
+    assert corrected.review_status == "corrected"
+    assert "250" in corrected.display_value  # the corrected value is shown
+
+
 # ------------------------------------------------------------------ model adapter --------------
 class FakeManager:
     def __init__(self, spec, reply='{"x": 1}'):
