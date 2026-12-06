@@ -6,6 +6,19 @@ from ktem.utils.passwords import hash_password
 from sqlmodel import Session, select
 from theflow.settings import settings as flowsettings
 
+
+def _require_admin(user_id) -> bool:
+    """DealWise fix: verify the caller is a signed-in admin. Returns True if OK."""
+    if user_id is None:
+        gr.Warning("Please sign in first.")
+        return False
+    with Session(engine) as session:
+        user = session.exec(select(User).where(User.id == user_id)).first()
+        if user is None or not user.admin:
+            gr.Warning("Only administrators can manage users.")
+            return False
+    return True
+
 USERNAME_RULE = """**Username rule:**
 
 - Username is case-insensitive
@@ -180,7 +193,7 @@ class UserManagement(BasePage):
     def on_register_events(self):
         self.btn_new.click(
             self.create_user,
-            inputs=[self.usn_new, self.pwd_new, self.pwd_cnf_new],
+            inputs=[self._app.user_id, self.usn_new, self.pwd_new, self.pwd_cnf_new],
             outputs=[self.usn_new, self.pwd_new, self.pwd_cnf_new],
         ).then(
             self.list_users,
@@ -240,6 +253,7 @@ class UserManagement(BasePage):
         self.btn_edit_save.click(
             self.save_user,
             inputs=[
+                self._app.user_id,
                 self.selected_user_id,
                 self.usn_edit,
                 self.pwd_edit,
@@ -282,14 +296,16 @@ class UserManagement(BasePage):
             },
         )
 
-    def create_user(self, usn, pwd, pwd_cnf):
+    def create_user(self, user_id, usn, pwd, pwd_cnf):
+        if not _require_admin(user_id):
+            return usn, pwd, pwd_cnf
+
         errors = validate_username(usn)
         if errors:
             gr.Warning(errors)
             return usn, pwd, pwd_cnf
 
         errors = validate_password(pwd, pwd_cnf)
-        print(errors)
         if errors:
             gr.Warning(errors)
             return usn, pwd, pwd_cnf
@@ -402,7 +418,10 @@ class UserManagement(BasePage):
 
         return btn_delete, btn_delete_yes, btn_delete_no
 
-    def save_user(self, selected_user_id, usn, pwd, pwd_cnf, admin):
+    def save_user(self, user_id, selected_user_id, usn, pwd, pwd_cnf, admin):
+        if not _require_admin(user_id):
+            return pwd, pwd_cnf
+
         errors = validate_username(usn)
         if errors:
             gr.Warning(errors)
@@ -440,6 +459,8 @@ class UserManagement(BasePage):
         return "", ""
 
     def delete_user(self, current_user, selected_user_id):
+        if not _require_admin(current_user):
+            return selected_user_id
         if current_user == selected_user_id:
             gr.Warning("You cannot delete yourself")
             return selected_user_id

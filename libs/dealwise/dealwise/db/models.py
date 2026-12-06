@@ -137,4 +137,194 @@ class AuditLog(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
-DW_MODELS = (Vendor, VendorAlias, Contract, AuditLog)
+# ---------------------------------------------------------------------------------------------
+# Phase 2: contract intelligence. These tables hold DERIVED data (text, extracted fields, risk
+# flags). They never alter the contract record itself (Phase 1 tables), so AI output stays
+# distinguishable from user-entered facts. Every row carries contract_id + org_id so access is
+# always decided by the owning contract's visibility.
+# ---------------------------------------------------------------------------------------------
+class ContractDocument(SQLModel, table=True):
+    """Text-extraction result for a contract's stored file (one row per contract)."""
+
+    __tablename__ = "dw_document"
+    __table_args__ = (
+        UniqueConstraint("contract_id", name="uq_dw_document_contract"),
+        CheckConstraint("status IN ('ready','needs_ocr','failed')", name="ck_dw_document_status"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    org_id: str = Field(default=DEFAULT_ORG_ID, index=True)
+    contract_id: str = Field(foreign_key="dw_contract.id", index=True)
+    status: str = Field(default="ready")
+    method: Optional[str] = None  # e.g. "pymupdf", "python-docx", "text"
+    page_count: int = 0
+    char_count: int = 0
+    pages_without_text: int = 0
+    error: Optional[str] = None  # user-safe message, never document content
+    source_sha256: Optional[str] = None  # hash of the file that was read
+    created_by: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class DocumentPage(SQLModel, table=True):
+    """One page (PDF) or section (DOCX/text) of extracted text, with its citation locator."""
+
+    __tablename__ = "dw_document_page"
+    __table_args__ = (UniqueConstraint("document_id", "seq", name="uq_dw_page_seq"),)
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    org_id: str = Field(default=DEFAULT_ORG_ID, index=True)
+    document_id: str = Field(foreign_key="dw_document.id", index=True)
+    contract_id: str = Field(foreign_key="dw_contract.id", index=True)
+    seq: int  # 1-based order within the document
+    page_number: Optional[int] = None  # real page number (PDF); None where the format has none
+    locator: str  # what to cite: "p. 3" or "section 2"
+    text: str = ""
+
+
+class ExtractionRun(SQLModel, table=True):
+    """One execution of structured extraction + risk screening (kept for provenance/audit)."""
+
+    __tablename__ = "dw_extraction_run"
+    __table_args__ = (CheckConstraint("mode IN ('rules','ai')", name="ck_dw_run_mode"),)
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    org_id: str = Field(default=DEFAULT_ORG_ID, index=True)
+    contract_id: str = Field(foreign_key="dw_contract.id", index=True)
+    mode: str = Field(default="rules")
+    model: Optional[str] = None  # model name when mode == 'ai'
+    model_location: Optional[str] = None  # 'local' | 'external' | 'unknown'
+    started_by: Optional[str] = None
+    started_at: datetime = Field(default_factory=utcnow)
+    finished_at: Optional[datetime] = None
+    status: str = Field(default="running")  # running | done | failed
+    fields_found: int = 0
+    notes: Optional[str] = None  # user-safe notes, e.g. rejected AI values
+
+
+class ExtractedField(SQLModel, table=True):
+    """One extracted value WITH its evidence. A value without evidence is never 'evidence_found'."""
+
+    __tablename__ = "dw_extracted_field"
+    __table_args__ = (
+        CheckConstraint("status IN ('evidence_found','no_evidence','not_found')", name="ck_dw_field_status"),
+        CheckConstraint("method IN ('rule','llm')", name="ck_dw_field_method"),
+        CheckConstraint(
+            "review_status IN ('unreviewed','accepted','rejected','corrected')", name="ck_dw_field_review"
+        ),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    org_id: str = Field(default=DEFAULT_ORG_ID, index=True)
+    contract_id: str = Field(foreign_key="dw_contract.id", index=True)
+    run_id: str = Field(foreign_key="dw_extraction_run.id", index=True)
+    field_key: str = Field(index=True)
+    item_index: int = 0  # >0 for repeated fields such as obligations
+    status: str = Field(default="not_found")
+    value: Optional[dict] = Field(default=None, sa_column=Column(JSON))  # validated, canonical
+    display_value: Optional[str] = None
+    method: str = Field(default="rule")
+    model: Optional[str] = None
+    confidence: Optional[float] = None  # 0..1, a heuristic ranking, NOT a probability of being right
+    page_number: Optional[int] = None
+    locator: Optional[str] = None
+    excerpt: Optional[str] = None  # verbatim text from the document supporting the value
+    review_status: str = Field(default="unreviewed")
+    corrected_value: Optional[dict] = Field(default=None, sa_column=Column(JSON))
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class RiskFlag(SQLModel, table=True):
+    """An evidence-backed risk observation. Decision support, not legal advice."""
+
+    __tablename__ = "dw_risk_flag"
+    __table_args__ = (
+        CheckConstraint("severity IN ('high','medium','low','info')", name="ck_dw_risk_severity"),
+        CheckConstraint("kind IN ('present','missing')", name="ck_dw_risk_kind"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    org_id: str = Field(default=DEFAULT_ORG_ID, index=True)
+    contract_id: str = Field(foreign_key="dw_contract.id", index=True)
+    run_id: str = Field(foreign_key="dw_extraction_run.id", index=True)
+    rule_id: str = Field(index=True)
+    title: str
+    severity: str
+    kind: str = Field(default="present")  # 'present' = clause found; 'missing' = clause not found
+    explanation: str
+    page_number: Optional[int] = None
+    locator: Optional[str] = None
+    excerpt: Optional[str] = None  # required for kind == 'present'
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+# ---------------------------------------------------------------------------------------------
+# Phase 4: recorded outcomes. These are USER-ENTERED facts about how an engagement actually
+# went. They are kept strictly apart from extracted terms (what the contract says) and from AI
+# analysis (what a model inferred), because vendor performance may only ever be derived from
+# outcomes somebody recorded — never guessed from contract text [R4].
+# ---------------------------------------------------------------------------------------------
+class Outcome(SQLModel, table=True):
+    """How one contract actually turned out. At most one row per contract."""
+
+    __tablename__ = "dw_outcome"
+    __table_args__ = (
+        UniqueConstraint("contract_id", name="uq_dw_outcome_contract"),
+        # [R4] an outcome may only ever describe a historical agreement, never a proposal.
+        # The service layer enforces this too; the constraint is the backstop.
+        CheckConstraint("contract_role = 'historical'", name="ck_dw_outcome_historical"),
+        CheckConstraint("quality_rating IS NULL OR (quality_rating BETWEEN 1 AND 5)",
+                        name="ck_dw_outcome_quality"),
+        CheckConstraint("status IN ('completed','terminated_early','ongoing')",
+                        name="ck_dw_outcome_status"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    org_id: str = Field(default=DEFAULT_ORG_ID, index=True)
+    contract_id: str = Field(foreign_key="dw_contract.id", index=True)
+    # Copied at write time so the CHECK constraint can see it; the service re-reads the
+    # contract on every write, so it cannot drift into describing a proposal.
+    contract_role: str = Field(default=ROLE_HISTORICAL)
+
+    status: str = Field(default="completed")
+    delivered_on_time: Optional[bool] = None
+    delivered_in_budget: Optional[bool] = None
+    quality_rating: Optional[int] = None          # 1 (poor) to 5 (excellent)
+    would_use_again: Optional[bool] = None
+    actual_spend: Optional[Decimal] = Field(default=None, sa_column=Column(Numeric(18, 2)))
+    currency: Optional[str] = None                # never summed across currencies
+    ended_on: Optional[date] = None
+    notes: Optional[str] = None
+
+    recorded_by: Optional[str] = None
+    recorded_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class OutcomeIssue(SQLModel, table=True):
+    """A specific problem encountered during an engagement."""
+
+    __tablename__ = "dw_outcome_issue"
+    __table_args__ = (
+        CheckConstraint("severity IN ('low','medium','high')", name="ck_dw_issue_severity"),
+        Index("ix_dw_issue_outcome", "outcome_id"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    org_id: str = Field(default=DEFAULT_ORG_ID, index=True)
+    outcome_id: str = Field(foreign_key="dw_outcome.id", index=True)
+    contract_id: str = Field(foreign_key="dw_contract.id", index=True)
+    category: str                                  # delivery | quality | support | ...
+    severity: str = Field(default="medium")
+    description: str
+    occurred_on: Optional[date] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+DW_MODELS = (
+    Vendor, VendorAlias, Contract, AuditLog,
+    ContractDocument, DocumentPage, ExtractionRun, ExtractedField, RiskFlag,
+    Outcome, OutcomeIssue,
+)  # fmt: skip

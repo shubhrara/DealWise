@@ -32,6 +32,9 @@ dependencies = [
     "markdown>=3.6,<4",
     "tzlocal>=5.0",
     "mcp>=1.0.0",
+    # imported directly by ktem.utils (plantuml, hf_papers); previously only present transitively
+    "httplib2",
+    "cachetools",
 ]
 authors = [
     { name = "@trducng", email = "john@cinnamon.is" },

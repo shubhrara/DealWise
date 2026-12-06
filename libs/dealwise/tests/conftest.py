@@ -1,4 +1,12 @@
 import itertools
+import sys
+from pathlib import Path
+
+# UI tests import ktem, which reads the repository's flowsettings.py. theflow finds it via the
+# working directory or sys.path, so make the tests independent of where pytest is started from.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if (_REPO_ROOT / "flowsettings.py").exists() and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import pytest
 from dealwise.db import init_db
@@ -78,3 +86,52 @@ def add(make_pdf):
         )
 
     return _add
+
+
+# ------------------------------- Phase 2 helpers: REAL documents ---------------------------------
+@pytest.fixture()
+def real_pdf(tmp_path):
+    """real_pdf(["page 1 text", ...]) -> path of a genuine multi-page PDF with a text layer."""
+    import fitz
+
+    def make(pages, name="contract.pdf", image_pages=()):
+        doc = fitz.open()
+        for i, text in enumerate(pages):
+            page = doc.new_page()
+            if i in image_pages:  # an image-only (scanned-looking) page: no text layer at all
+                pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 80, 80), False)
+                pix.set_rect(pix.irect, (200, 200, 200))
+                page.insert_image(fitz.Rect(50, 50, 300, 300), pixmap=pix)
+            else:
+                page.insert_textbox(fitz.Rect(50, 50, 545, 790), text, fontsize=10)
+        path = tmp_path / name
+        doc.save(path)
+        doc.close()
+        return str(path)
+
+    return make
+
+
+@pytest.fixture()
+def add_doc(real_pdf):
+    """add_doc(svc, pages, title=..., vendor=...) -> ContractView backed by a real PDF."""
+
+    def _add(svc, pages, title="Master Services Agreement", vendor="Northwind Cloud Ltd", image_pages=(), **kw):
+        return svc.create_contract(file_path=real_pdf(pages, name=f"{title}.pdf", image_pages=image_pages),
+                                   original_filename=f"{title}.pdf",
+                                   title=title, vendor_name=vendor, **kw)
+
+    return _add
+
+
+@pytest.fixture()
+def intel(engine, root):
+    """intel(user) -> (IngestionService, ExtractionService, QAService)"""
+    from dealwise.intelligence.extraction import ExtractionService
+    from dealwise.intelligence.ingest import IngestionService
+    from dealwise.intelligence.qa import QAService
+
+    def make(user):
+        return IngestionService(engine, user, root), ExtractionService(engine, user, root), QAService(engine, user, root)
+
+    return make

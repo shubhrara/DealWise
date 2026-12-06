@@ -27,6 +27,12 @@ if DEALWISE_ENABLED:
         )
         DEALWISE_ENABLED = False
 
+# The inherited Chat/Files workspace is hidden under DealWise unless explicitly enabled
+# (see dealwise/ui/tabs.py for why). Stock Kotaemon behaviour is unchanged when DealWise is off.
+LEGACY_WORKSPACE = (
+    config("DEALWISE_LEGACY_WORKSPACE", default=False, cast=bool) if DEALWISE_ENABLED else True
+)
+
 # override first setup setting
 if config("KH_FIRST_SETUP", default=False, cast=bool):
     KH_APP_DATA_EXISTS = False
@@ -56,10 +62,38 @@ class App(BaseApp):
     def __init__(self):
         super().__init__()
         self._default_tab = "chat-tab"
+        self._legacy_tab_keys: set[str] = set()
         if DEALWISE_ENABLED:
             from dealwise.ui import apply_branding
 
             apply_branding(self)
+
+    def _initial_visible(self, legacy: bool = False) -> bool:
+        """Initial visibility of a tab before anyone has signed in."""
+        if DEALWISE_ENABLED:
+            from dealwise.ui.tabs import initial_visibility
+
+            return initial_visibility(
+                user_management=bool(self.f_user_management),
+                legacy=legacy,
+                legacy_enabled=LEGACY_WORKSPACE,
+            )
+        return not self.f_user_management
+
+    def _tab_visible(self, key: str, is_admin: bool) -> bool:
+        """Visibility of a tab for a signed-in user."""
+        if DEALWISE_ENABLED:
+            from dealwise.ui.tabs import tab_visible
+
+            return tab_visible(
+                key,
+                is_admin=is_admin,
+                legacy_keys=self._legacy_tab_keys,
+                legacy_enabled=LEGACY_WORKSPACE,
+            )
+        if key == "login-tab":
+            return False
+        return is_admin if key == "resources-tab" else True
 
     def ui(self):
         """Render the UI"""
@@ -79,44 +113,53 @@ class App(BaseApp):
 
                 build_tabs(self)
 
-            with gr.Tab(
-                "Chat",
-                elem_id="chat-tab",
-                id="chat-tab",
-                visible=not self.f_user_management,
-            ) as self._tabs["chat-tab"]:
-                self.chat_page = ChatPage(self)
-
-            if len(self.index_manager.indices) == 1:
-                for index in self.index_manager.indices:
-                    with gr.Tab(
-                        f"{index.name}",
-                        elem_id="indices-tab",
-                        elem_classes=[
-                            "fill-main-area-height",
-                            "scrollable",
-                            "indices-tab",
-                        ],
-                        id="indices-tab",
-                        visible=not self.f_user_management and not KH_DEMO_MODE,
-                    ) as self._tabs[f"{index.id}-tab"]:
-                        page = index.get_index_page_ui()
-                        setattr(self, f"_index_{index.id}", page)
-            elif len(self.index_manager.indices) > 1:
+            # DealWise's visibility model applies only to its own contract store.
+            # Do not merely hide the inherited shared workspace: when disabled it
+            # must not construct components or register their Gradio endpoints.
+            build_legacy_workspace = not DEALWISE_ENABLED or LEGACY_WORKSPACE
+            if build_legacy_workspace:
                 with gr.Tab(
-                    "Files",
-                    elem_id="indices-tab",
-                    elem_classes=["fill-main-area-height", "scrollable", "indices-tab"],
-                    id="indices-tab",
-                    visible=not self.f_user_management and not KH_DEMO_MODE,
-                ) as self._tabs["indices-tab"]:
+                    "Chat",
+                    elem_id="chat-tab",
+                    id="chat-tab",
+                    visible=self._initial_visible(legacy=True),
+                ) as self._tabs["chat-tab"]:
+                    self.chat_page = ChatPage(self)
+                self._legacy_tab_keys.add("chat-tab")
+
+                if len(self.index_manager.indices) == 1:
                     for index in self.index_manager.indices:
                         with gr.Tab(
-                            index.name,
-                            elem_id=f"{index.id}-tab",
+                            f"{index.name}",
+                            elem_id="indices-tab",
+                            elem_classes=[
+                                "fill-main-area-height",
+                                "scrollable",
+                                "indices-tab",
+                            ],
+                            id="indices-tab",
+                            visible=self._initial_visible(legacy=True) and not KH_DEMO_MODE,
                         ) as self._tabs[f"{index.id}-tab"]:
                             page = index.get_index_page_ui()
                             setattr(self, f"_index_{index.id}", page)
+                        self._legacy_tab_keys.add(f"{index.id}-tab")
+                elif len(self.index_manager.indices) > 1:
+                    with gr.Tab(
+                        "Files",
+                        elem_id="indices-tab",
+                        elem_classes=["fill-main-area-height", "scrollable", "indices-tab"],
+                        id="indices-tab",
+                        visible=self._initial_visible(legacy=True) and not KH_DEMO_MODE,
+                    ) as self._tabs["indices-tab"]:
+                        self._legacy_tab_keys.add("indices-tab")
+                        for index in self.index_manager.indices:
+                            with gr.Tab(
+                                index.name,
+                                elem_id=f"{index.id}-tab",
+                            ) as self._tabs[f"{index.id}-tab"]:
+                                page = index.get_index_page_ui()
+                                setattr(self, f"_index_{index.id}", page)
+                            self._legacy_tab_keys.add(f"{index.id}-tab")
 
             if not KH_DEMO_MODE:
                 if not KH_SSO_ENABLED:
@@ -161,6 +204,11 @@ class App(BaseApp):
 
             run_startup_checks(bool(self.f_user_management))
 
+    def on_register_events(self):
+        if DEALWISE_ENABLED and self.f_user_management:
+            from dealwise.bootstrap import apply_admin_guards
+            apply_admin_guards(self)
+
     def on_subscribe_public_events(self):
         if self.f_user_management:
             from ktem.db.engine import engine
@@ -192,14 +240,10 @@ class App(BaseApp):
 
                     is_admin = user.admin
 
-                tabs_update = []
-                for k in self._tabs.keys():
-                    if k == "login-tab":
-                        tabs_update.append(gr.update(visible=False))
-                    elif k == "resources-tab":
-                        tabs_update.append(gr.update(visible=is_admin))
-                    else:
-                        tabs_update.append(gr.update(visible=True))
+                tabs_update = [
+                    gr.update(visible=self._tab_visible(k, bool(is_admin)))
+                    for k in self._tabs.keys()
+                ]
 
                 tabs_update.append(gr.update(selected=self._default_tab))
 

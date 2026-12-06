@@ -37,6 +37,25 @@ def _deadline_row(d) -> str:
     )
 
 
+
+def _outcome_fig(m) -> str:
+    """Outcome coverage: a fact about how many ended agreements have been reviewed.
+
+    It is deliberately a coverage figure, not a performance score: DealWise never reduces
+    vendor performance to a number, and never infers it from contract text.
+    """
+    pct = m.outcome_coverage_pct
+    if not m.outcomes_possible:
+        return _fig(m.outcomes_recorded, "Outcomes recorded",
+                    "No agreements have ended yet, so none are due for review")
+    sev = m.issues_by_severity or {}
+    note = f"{m.outcomes_recorded} of {m.outcomes_possible} ended agreement(s) reviewed"
+    if sev:
+        note += " — issues: " + ", ".join(
+            f"{sev[k]} {k}" for k in ("high", "medium", "low") if sev.get(k))
+    return _fig(f"{pct}%" if pct is not None else "-", "Outcome coverage", note)
+
+
 def dashboard_html(m: DashboardMetrics, scope_note: str = "") -> str:
     if m.documents == 0:
         return (
@@ -56,6 +75,7 @@ def dashboard_html(m: DashboardMetrics, scope_note: str = "") -> str:
             _fig(m.expiring.get(90, 0), "Expiring within 90 days",
                  f"{m.expiring.get(30, 0)} within 30, {m.expiring.get(60, 0)} within 60"),
             _fig(m.vendors, "Vendors with contracts"),
+            _outcome_fig(m),
         ]
     )
     ledger = "".join(_deadline_row(d) for d in m.deadlines) or (
@@ -88,6 +108,10 @@ def dashboard_html(m: DashboardMetrics, scope_note: str = "") -> str:
         notes.append(f"{m.agreements_without_value} agreement(s) have no recorded value and are not in the totals.")
     if m.missing_end_date:
         notes.append(f"{m.missing_end_date} agreement(s) have no end date, so they cannot appear in expiry counts.")
+    if m.scheduled:
+        notes.append(f"{m.scheduled} document(s) take effect in the future and are not counted yet.")
+    if m.unapplied_amendments:
+        notes.append(f"{m.unapplied_amendments} amendment(s) have no effective date, so their changes are not applied. Add a date in the Contracts tab.")
     if scope_note:
         notes.append(scope_note)
     notes_html = "".join(f"<li>{e(n)}</li>" for n in notes)

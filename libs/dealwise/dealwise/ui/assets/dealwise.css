@@ -54,7 +54,7 @@
   border-bottom: 2px solid var(--dw-amber) !important;
   border-radius: 0 !important;
 }
-#dw-overview-tab, #dw-contracts-tab, #dw-vendors-tab, #dw-security-tab {
+#dw-overview-tab, #dw-contracts-tab, #dw-vendors-tab, #dw-intelligence-tab, #dw-security-tab {
   border: none !important;
   max-width: 1280px;
   margin: 0 auto !important;
@@ -116,3 +116,38 @@
   .dw-cols { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* tables: readable proportional type instead of the theme's monospace, no mid-word breaks */
+.dw-table table, .dw-table td, .dw-table th, .dw-table span, .dw-table input {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+  font-size: 13px !important;
+}
+.dw-table td, .dw-table th { overflow-wrap: break-word; word-break: normal !important; }
+.dw-table tbody tr { cursor: pointer; }
+
+/* primary buttons follow the DealWise palette instead of the upstream blue/green */
+:root, .dark {
+  --button-primary-background-fill: #1f2a44;
+  --button-primary-background-fill-hover: #2f4078;
+  --button-primary-text-color: #ffffff;
+  --button-primary-border-color: #1f2a44;
+}
+.dark {
+  --button-primary-background-fill: #3a4f95;
+  --button-primary-background-fill-hover: #4d66b3;
+}
+.gradio-container button.primary { background: #1f2a44 !important; color: #fff !important; border-color: #1f2a44 !important; }
+.gradio-container button.primary:hover { background: #2f4078 !important; }
+.dark .gradio-container button.primary { background: #3a4f95 !important; border-color: #3a4f95 !important; }
+.dark .gradio-container button.primary:hover { background: #4d66b3 !important; }
+
+/* narrow screens: tables scroll inside their own box instead of crushing their columns */
+.dw-table table { min-width: 780px; }
+.dw-table { overflow-x: auto; }
+@media (max-width: 600px) {
+  .dw-ledger-row { grid-template-columns: 52px minmax(0, 1fr); row-gap: 6px; }
+  .dw-ledger-row .dw-chip { grid-column: 2; justify-self: start; }
+  .dw-date b { font-size: 22px; }
+  .dw-fig .n { font-size: 32px; }
+  #dw-overview-tab, #dw-contracts-tab, #dw-vendors-tab, #dw-security-tab { padding: 12px 10px !important; }
+}

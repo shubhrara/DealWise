@@ -4,44 +4,26 @@ from pathlib import Path
 
 import gradio as gr
 from dealwise import config
+from dealwise.ui.storage_js import patch_storage_js
 
 ASSETS = Path(__file__).parent / "assets"
 DEFAULT_TAB = "dw-overview-tab"
 
-_STORAGE_JS_OLD = """  globalThis.setStorage = (key, value) => {
-    localStorage.setItem(key, value);
-  };
-  globalThis.getStorage = (key, value) => {
-    item = localStorage.getItem(key);
-    return item ? item : value;
-  };
-  globalThis.removeFromStorage = (key) => {
-    localStorage.removeItem(key);
-  };"""
-
-# DealWise: keep the sign-in credentials for the browser session only.
-_STORAGE_JS_NEW = """  const dwCred = (key) => key === "username" || key === "password";
-  globalThis.setStorage = (key, value) => {
-    (dwCred(key) ? sessionStorage : localStorage).setItem(key, value);
-  };
-  globalThis.getStorage = (key, value) => {
-    if (dwCred(key)) { localStorage.removeItem(key); }  // purge legacy persisted credentials
-    item = (dwCred(key) ? sessionStorage : localStorage).getItem(key);
-    return item ? item : value;
-  };
-  globalThis.removeFromStorage = (key) => {
-    localStorage.removeItem(key);
-    sessionStorage.removeItem(key);
-  };"""
-
-
 def apply_branding(app) -> None:
     """Theme, CSS, favicon and session-only credential storage."""
+    from gradio.themes.utils import colors
     from ktem.assets import KotaemonTheme
+
+    ink = colors.Color(
+        name="dealwise_ink", c50="#f1f4fb", c100="#e1e7f5", c200="#c6d1ec", c300="#9fb1de",
+        c400="#7189c9", c500="#4d66b3", c600="#3a4f95", c700="#2f4078", c800="#263360",
+        c900="#1f2a44", c950="#141b2e",
+    )  # fmt: skip
 
     class DealWiseTheme(KotaemonTheme):
         def __init__(self):
             super().__init__(
+                primary_hue=ink,
                 font=("ui-sans-serif", "system-ui", "-apple-system", "Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"),
                 font_mono=("ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"),
             )
@@ -50,13 +32,16 @@ def apply_branding(app) -> None:
     app._theme = DealWiseTheme()
     app._css = app._css + "\n" + (ASSETS / "dealwise.css").read_text()
     app._favicon = str(ASSETS / "favicon.svg")
-    if not config.persist_login() and _STORAGE_JS_OLD in app._js:
-        app._js = app._js.replace(_STORAGE_JS_OLD, _STORAGE_JS_NEW)
+    if not config.persist_login():
+        app._js = patch_storage_js(app._js)
 
 
 def build_tabs(app) -> None:
     """Create the DealWise tabs. Must be called inside ``with gr.Tabs()``."""
     from .contracts import ContractsPage
+    from .evaluation import EvaluationPage
+    from .intelligence import IntelligencePage
+    from .outcomes import OutcomesPage
     from .overview import OverviewPage
     from .security_page import SecurityPage
     from .vendors import VendorsPage
@@ -67,6 +52,9 @@ def build_tabs(app) -> None:
         ("dw-overview-tab", "Overview", "dw_overview", OverviewPage),
         ("dw-contracts-tab", "Contracts", "dw_contracts", ContractsPage),
         ("dw-vendors-tab", "Vendors", "dw_vendors", VendorsPage),
+        ("dw-intelligence-tab", "Contract Intelligence", "dw_intelligence", IntelligencePage),
+        ("dw-evaluation-tab", "Deal Evaluation", "dw_evaluation", EvaluationPage),
+        ("dw-outcomes-tab", "Outcomes", "dw_outcomes", OutcomesPage),
     ]
     for tab_id, label, attr, page_cls in specs:
         with gr.Tab(label, elem_id=tab_id, id=tab_id, visible=visible) as tab:

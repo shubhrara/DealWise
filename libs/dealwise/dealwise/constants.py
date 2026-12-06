@@ -7,6 +7,8 @@ ROLES = (ROLE_HISTORICAL, ROLE_PROPOSAL)
 STATUSES = ("draft", "active", "expired", "terminated")
 # computed only (never stored): a document replaced by a later revision
 STATUS_SUPERSEDED = "superseded"
+# computed only: an amendment / renewal / revision whose effective date is in the future
+STATUS_SCHEDULED = "scheduled"
 
 REL_ORIGINAL = "original"
 REL_AMENDMENT = "amendment"
@@ -28,3 +30,13 @@ ALLOWED_EXTENSIONS = (
 # Similarity (difflib ratio on normalised names) above which a vendor name is
 # treated as a possible duplicate and the user is asked to confirm.
 SIMILAR_VENDOR_THRESHOLD = 0.88
+
+# ---------------------------------------------------------------------------- Phase 4 --------
+OUTCOME_STATUSES = ("completed", "terminated_early", "ongoing")
+ISSUE_SEVERITIES = ("low", "medium", "high")
+ISSUE_CATEGORIES = (
+    "delivery", "quality", "support", "billing", "compliance", "security", "communication",
+)  # fmt: skip
+# [R4] below this many recorded outcomes a vendor statistic is reported as insufficient data
+# rather than as a number: three contracts is the smallest set worth describing at all.
+MIN_OUTCOME_SAMPLE = 3

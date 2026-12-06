@@ -37,9 +37,19 @@ def test_near_match_does_not_leak_hidden_vendor(svc_for, bob, carol, add):
     # carol cannot see that vendor, so she gets no suggestion that reveals it
     v = add(svc_for(carol), "c", "Stealth Dynamicz")
     assert v.vendor_name == "Stealth Dynamicz"
-    # but an exact match silently reuses the existing record (no duplicate, no disclosure)
-    w = add(svc_for(carol), "c2", "Stealth Dynamics")
-    assert w.vendor_name == "Stealth Dynamics"
+    # An exact hidden match must not attach Carol to Bob's vendor record: that
+    # would reveal private aliases, notes and website through the vendor list.
+    with pytest.raises(Conflict, match="unavailable"):
+        add(svc_for(carol), "c2", "Stealth Dynamics")
+
+
+def test_hidden_exact_vendor_and_alias_do_not_expose_metadata(svc_for, bob, carol, engine, add):
+    private = add(svc_for(bob), "secret", "Stealth Dynamics", visibility="private")
+    VendorService(engine, bob).update(private.c.vendor_id, website="https://private.example", notes="secret", aliases=["SD Internal"])
+    for name in ("Stealth Dynamics", "SD Internal"):
+        with pytest.raises(Conflict, match="unavailable"):
+            add(svc_for(carol), f"try-{name}", name)
+    assert all("private" not in str(v) and "Stealth" not in v.name for v in VendorService(engine, carol).list())
 
 
 def test_vendor_list_only_shows_visible(svc_for, bob, carol, engine, add, admin):

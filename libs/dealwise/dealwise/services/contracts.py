@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import tempfile
@@ -37,6 +38,7 @@ from dealwise.services.errors import (
 )
 from dealwise.services.vendors import VendorService
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 log = get_logger("dealwise.contracts")
@@ -62,6 +64,8 @@ class ContractView:
     lifecycle: str
     superseded: bool
     can_edit: bool
+    scheduled: bool = False
+    unplaced_amendments: list = field(default_factory=list)
 
     @property
     def id(self) -> str:
@@ -146,6 +150,11 @@ class ContractService:
             raise ValidationError("Effective-to cannot be before effective-from.")
         if c.renewal_notice_days is not None and c.renewal_notice_days < 0:
             raise ValidationError("Renewal notice days cannot be negative.")
+        if c.relation_type != REL_ORIGINAL and lc.eff_from(c) is None:
+            need = "effective-from or signed date" if c.relation_type == REL_AMENDMENT else "start or effective-from date"
+            raise ValidationError(
+                f"A {c.relation_type} needs a {need}, so DealWise knows when it takes effect."
+            )
 
     # -- fetch -----------------------------------------------------------
     def _get_row(self, session, contract_id: str) -> Contract:
@@ -177,24 +186,31 @@ class ContractService:
             by_lineage.setdefault(c.lineage_id, []).append(c)
         views = []
         for docs in by_lineage.values():
-            sup = lc.superseded_ids(docs)
+            sup = lc.superseded_ids(docs, today)
             for c in docs:
+                unplaced: list = []
                 if lc.is_base(c):
                     t = lc.resolve_terms(c, docs, today)
-                    ev, ecur, eend = t.value, t.currency, t.end_date
+                    ev, ecur, eend, unplaced = t.value, t.currency, t.end_date, t.unplaced_ids
+                    status = lc.effective_status(c, today, sup, eend)
                 else:
-                    ev, ecur, eend = c.contract_value, c.currency, c.end_date
+                    # amendment: value is the revised contract value it states; the
+                    # "end" shown is its own in-force end, not the revised contract end
+                    ev, ecur, eend = c.contract_value, c.currency, c.effective_to
+                    status = lc.effective_status(c, today, sup)
                 views.append(
                     ContractView(
                         c=c,
                         vendor_name=vnames.get(c.vendor_id),
-                        effective_status=lc.effective_status(c, today, sup, eend),
+                        effective_status=status,
                         effective_value=ev,
                         effective_currency=ecur,
                         effective_end_date=eend,
                         lifecycle=lc.lifecycle_label(c),
                         superseded=c.id in sup,
                         can_edit=can_edit(self.user, c),
+                        scheduled=status == "scheduled",
+                        unplaced_amendments=unplaced,
                     )
                 )
         return views
@@ -239,7 +255,7 @@ class ContractService:
                 continue
             if f.expiring_within_days is not None:
                 e = v.effective_end_date
-                if v.effective_status != "active" or e is None or not (
+                if not lc.is_base(c) or v.effective_status != "active" or e is None or not (
                     0 <= (e - today).days <= f.expiring_within_days
                 ):
                     continue
@@ -338,7 +354,7 @@ class ContractService:
                         "tick 'create as a new vendor' to confirm it is different."
                     )
                 cid = Contract(title="x", lineage_id="x", owner_id="x").id  # new id
-                lineage_id, version = cid, 1
+                lineage_id, version, private_parent = cid, 1, False
                 if relation_type != REL_ORIGINAL:
                     if not parent_contract_id:
                         raise ValidationError(f"A {relation_type} must be linked to an existing contract.")
@@ -348,6 +364,7 @@ class ContractService:
                     if parent.role != role:
                         raise ValidationError("Cannot link a proposal to a historical contract or vice versa.")
                     lineage_id = parent.lineage_id
+                    private_parent = parent.visibility == "private"
                     version = (
                         session.exec(
                             select(func.max(Contract.version_number)).where(
@@ -373,6 +390,8 @@ class ContractService:
                 vals.setdefault("status", "active")
                 vals["status"] = vals["status"] or "active"
                 vals["visibility"] = vals.get("visibility") or "organization"
+                if private_parent:  # a version can never be more visible than its parent
+                    vals["visibility"] = "private"
 
                 c = Contract(
                     id=cid, org_id=self.user.org_id, role=role,
@@ -390,6 +409,10 @@ class ContractService:
                       {"relation_type": relation_type, "ext": ext})
                 session.commit()
                 log.info("contract created id=%s", c.id)
+        except IntegrityError:
+            if stored:
+                storage.remove_file(self.root, stored.rel_path)
+            raise DuplicateDocument("A document with identical content is already in the repository.")
         except Exception:
             if stored:
                 storage.remove_file(self.root, stored.rel_path)
@@ -440,9 +463,30 @@ class ContractService:
             if fields:
                 c.updated_at = utcnow()
                 session.add(c)
+                if "visibility" in fields and c.visibility == "private":
+                    self._restrict_descendants(session, c)
                 audit(session, self.user, "contract.update", "contract", c.id, {"fields": fields})
                 session.commit()
         return self.get(contract_id)
+
+    def _restrict_descendants(self, session, c: Contract) -> None:
+        """Making a contract private also makes every version linked beneath it private,
+        so an amendment can never expose a restricted agreement. (The reverse is not
+        automatic: re-opening a parent leaves its versions private.)"""
+        frontier = [c.id]
+        while frontier:
+            kids = session.exec(
+                select(Contract).where(
+                    Contract.org_id == c.org_id, Contract.parent_contract_id.in_(frontier)
+                )
+            ).all()
+            frontier = []
+            for k in kids:
+                if k.visibility != "private":
+                    k.visibility = "private"
+                    k.updated_at = utcnow()
+                    session.add(k)
+                frontier.append(k.id)
 
     def set_lineage(self, contract_id: str, relation_type: str, parent_contract_id: Optional[str]) -> ContractView:
         """Re-link a leaf document (one with no versions of its own)."""
@@ -474,7 +518,10 @@ class ContractService:
                     ).one()
                     or 0
                 ) + 1
+                if parent.visibility == "private":
+                    c.visibility = "private"
             c.relation_type = relation_type
+            self._validate(c)
             c.updated_at = utcnow()
             audit(session, self.user, "contract.relink", "contract", c.id, {"relation_type": relation_type})
             session.commit()
@@ -507,6 +554,8 @@ class ContractService:
         if not src.exists():
             raise NotFound("The stored file is missing.")
         out_dir = Path(tempfile.mkdtemp(dir=dest_dir))
+        storage.secure_path(out_dir, directory=True)
         out = out_dir / storage.sanitize_filename(name)
         shutil.copyfile(src, out)
+        storage.secure_path(out)
         return out
