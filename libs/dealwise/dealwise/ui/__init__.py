@@ -39,6 +39,7 @@ def apply_branding(app) -> None:
 def build_tabs(app) -> None:
     """Create the DealWise tabs. Must be called inside ``with gr.Tabs()``."""
     from .contracts import ContractsPage
+    from .evaluation import EvaluationPage
     from .intelligence import IntelligencePage
     from .overview import OverviewPage
     from .security_page import SecurityPage
@@ -51,6 +52,7 @@ def build_tabs(app) -> None:
         ("dw-contracts-tab", "Contracts", "dw_contracts", ContractsPage),
         ("dw-vendors-tab", "Vendors", "dw_vendors", VendorsPage),
         ("dw-intelligence-tab", "Contract Intelligence", "dw_intelligence", IntelligencePage),
+        ("dw-evaluation-tab", "Deal Evaluation", "dw_evaluation", EvaluationPage),
     ]
     for tab_id, label, attr, page_cls in specs:
         with gr.Tab(label, elem_id=tab_id, id=tab_id, visible=visible) as tab:

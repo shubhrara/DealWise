@@ -106,7 +106,7 @@ Rules:
 - Admins can **merge** duplicate vendors: contracts are re-pointed, the merged name becomes an alias, and the action is audit-logged.
 - Phase 4 outcomes attach to contracts, so vendor-level history is derived by joining through `vendor_id` — never stored as a free-standing vendor "score".
 
-### [R3] Deal comparison (design, built in Phase 3)
+### [R3] Deal comparison (design; implemented in Phase 3 — see section 15)
 
 - Terms are compared **per category** (financial, payment, delivery, penalties, termination, renewal, SLA, obligations) and never collapsed into a single score.
 - Each compared term is classified: **directly comparable** (same unit/type, normalised values side by side), **comparable with caveats** (e.g. different currencies, stated assumptions), or **not meaningfully comparable** (different structure; both texts shown, no verdict).
@@ -141,7 +141,7 @@ patterns are labelled as correlations, not causes.
 
 | Phase | Scope |
 |---|---|
-| **1** | Branding, navigation shell, real-data dashboard, contract repository (upload, metadata, search/filter), lifecycle/versioning foundations, vendor foundations, security hardening (auth, authorisation, redacted logging, LLM transparency page) |
+| 1 | Branding, navigation shell, real-data dashboard, contract repository (upload, metadata, search/filter), lifecycle/versioning foundations, vendor foundations, security hardening (auth, authorisation, redacted logging, LLM transparency page) |
 | 2 | Indexing, structured extraction with provenance and review UI, document-grounded QA with page citations |
 | 3 | Proposal upload/extraction, historical retrieval, per-category comparison [R3] |
 | 4 | Outcome entry and linkage, pattern queries, vendor performance from outcomes, dashboard widgets |
@@ -349,7 +349,51 @@ are on the `remediation` branch.
   default ACL applies). Manual verification on Windows is recommended.
 - AI mode has not been run against a live provider.
 
-## 15. Outstanding issues and next steps
+## 15. Phase 3 implementation: deal evaluation [R3]
+
+Implemented in `services/evaluation.py` (retrieval) and `intelligence/comparison.py` (comparison),
+surfaced in the **Deal Evaluation** tab.
+
+**Retrieval.** `EvaluationService.find_references` applies `visible_clause(user)` **and**
+`role == 'historical'` in the SQL query itself, so a hidden document or another proposal can
+never reach the ranking step [R4]. Amendments are excluded (they are not separate agreements;
+the base document is compared instead). Candidates are ranked by same vendor (100), same
+category (40), same currency (10), value proximity (up to 25, scaled by closeness) and recency
+(up to 15, over a five-year window). Every point scored produces a human-readable reason that
+is shown next to the reference, so the choice is auditable.
+
+**Comparison.** Seven fixed categories (financial, payment, term and renewal, termination,
+liability and indemnity, legal and governance, obligations). Each term is classified:
+
+| Classification | Meaning |
+|---|---|
+| `direct` | Same unit and type; values placed side by side |
+| `caveat` | Comparable but with a stated reservation (different currency, free text, scope assumption) |
+| `none` | Missing on one side, or structurally different: both texts shown, no verdict |
+
+Verdicts are produced only where there is a defensible direction, and always carry a reason
+**and** the evidence locators:
+
+* `contract_value` — same currency only; percentage difference stated; carries an explicit
+  caveat that scope equivalence is **not** verified. Different currencies are never converted.
+* `notice_period_days` — shorter notice is favourable (easier exit), with the mutual-obligation
+  assumption stated. A difference of 5 days or less is reported as similar, not as a win.
+* `auto_renewal` — automatic renewal is unfavourable (lock-in), consistent with the risk rules.
+* Free text (governing law, liability wording, indemnity, obligations) — identical wording is
+  the only verdict given; otherwise both excerpts are shown side by side with no verdict.
+
+**No single score.** `ComparisonReport` deliberately exposes `verdict_counts` (a count per
+verdict) and has no `score` or `overall` attribute; a test asserts those attributes do not exist.
+
+**Proposals in the UI.** Contracts > Add contract has a *Document role* control. Proposals are
+excluded from every dashboard figure by the existing `role='historical'` filters [R4], and are
+the only documents the Deal Evaluation tab lists.
+
+Covered by 31 tests (`test_evaluation.py`, `test_evaluation_ui.py`): historical-only retrieval,
+visibility isolation (including a canary test), amendment exclusion, verdict reasoning, evidence
+locators, currency non-conversion, missing values never guessed, and the no-single-score rule.
+
+## 16. Outstanding issues and next steps
 
 | Area | Issue | Plan |
 |---|---|---|
