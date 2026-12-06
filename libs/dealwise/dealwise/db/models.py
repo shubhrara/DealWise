@@ -260,7 +260,71 @@ class RiskFlag(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+# ---------------------------------------------------------------------------------------------
+# Phase 4: recorded outcomes. These are USER-ENTERED facts about how an engagement actually
+# went. They are kept strictly apart from extracted terms (what the contract says) and from AI
+# analysis (what a model inferred), because vendor performance may only ever be derived from
+# outcomes somebody recorded — never guessed from contract text [R4].
+# ---------------------------------------------------------------------------------------------
+class Outcome(SQLModel, table=True):
+    """How one contract actually turned out. At most one row per contract."""
+
+    __tablename__ = "dw_outcome"
+    __table_args__ = (
+        UniqueConstraint("contract_id", name="uq_dw_outcome_contract"),
+        # [R4] an outcome may only ever describe a historical agreement, never a proposal.
+        # The service layer enforces this too; the constraint is the backstop.
+        CheckConstraint("contract_role = 'historical'", name="ck_dw_outcome_historical"),
+        CheckConstraint("quality_rating IS NULL OR (quality_rating BETWEEN 1 AND 5)",
+                        name="ck_dw_outcome_quality"),
+        CheckConstraint("status IN ('completed','terminated_early','ongoing')",
+                        name="ck_dw_outcome_status"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    org_id: str = Field(default=DEFAULT_ORG_ID, index=True)
+    contract_id: str = Field(foreign_key="dw_contract.id", index=True)
+    # Copied at write time so the CHECK constraint can see it; the service re-reads the
+    # contract on every write, so it cannot drift into describing a proposal.
+    contract_role: str = Field(default=ROLE_HISTORICAL)
+
+    status: str = Field(default="completed")
+    delivered_on_time: Optional[bool] = None
+    delivered_in_budget: Optional[bool] = None
+    quality_rating: Optional[int] = None          # 1 (poor) to 5 (excellent)
+    would_use_again: Optional[bool] = None
+    actual_spend: Optional[Decimal] = Field(default=None, sa_column=Column(Numeric(18, 2)))
+    currency: Optional[str] = None                # never summed across currencies
+    ended_on: Optional[date] = None
+    notes: Optional[str] = None
+
+    recorded_by: Optional[str] = None
+    recorded_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class OutcomeIssue(SQLModel, table=True):
+    """A specific problem encountered during an engagement."""
+
+    __tablename__ = "dw_outcome_issue"
+    __table_args__ = (
+        CheckConstraint("severity IN ('low','medium','high')", name="ck_dw_issue_severity"),
+        Index("ix_dw_issue_outcome", "outcome_id"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    org_id: str = Field(default=DEFAULT_ORG_ID, index=True)
+    outcome_id: str = Field(foreign_key="dw_outcome.id", index=True)
+    contract_id: str = Field(foreign_key="dw_contract.id", index=True)
+    category: str                                  # delivery | quality | support | ...
+    severity: str = Field(default="medium")
+    description: str
+    occurred_on: Optional[date] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 DW_MODELS = (
     Vendor, VendorAlias, Contract, AuditLog,
     ContractDocument, DocumentPage, ExtractionRun, ExtractedField, RiskFlag,
+    Outcome, OutcomeIssue,
 )  # fmt: skip
