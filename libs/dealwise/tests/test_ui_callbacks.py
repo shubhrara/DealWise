@@ -60,7 +60,7 @@ def test_every_selectdata_callback_is_covered_by_these_tests():
                 for a in node.args.args:
                     if a.annotation is not None and "SelectData" in ast.unparse(a.annotation):
                         found.add(f"{path.stem}.{node.name}")
-    assert found == {"contracts.open_detail", "vendors.open_detail"}
+    assert found == {"contracts.open_detail", "vendors.open_detail", "intelligence.on_field_click"}
 
 
 def _vendor_table(vs_list):
