@@ -6,7 +6,7 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 
 ## Project Status
 
-**Phase 1 (Foundation): implemented and stabilised. Phase 2 (Contract Intelligence): implemented and security-remediated. Phase 3 (Deal Evaluation): implemented.**
+**Phases 1-4 implemented.** Foundation, Contract Intelligence (security-remediated), Deal Evaluation and Outcomes.
 
 | Capability | Status |
 |---|---|
@@ -20,7 +20,8 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 | Question answering on one contract, with page citations | Implemented |
 | Human review (accept / reject / correct) of extracted fields | Implemented (Contract Intelligence > Extracted fields) |
 | Proposal evaluation: per-category comparison against historical contracts | Implemented (Phase 3) |
-| Outcomes, vendor performance, decision support and reporting | Not implemented (Phases 4-5) |
+| Recorded outcomes and vendor performance derived from them | Implemented (Phase 4) |
+| Evidence-backed decision support and reporting | Not implemented (Phase 5) |
 
 ## Features
 
@@ -43,6 +44,15 @@ DealWise helps organisations manage agreements, track vendors and lifecycles, an
 - **Terms are compared per category** (financial, payment, term and renewal, termination, liability, legal, obligations) and are never reduced to a single score.
 - **Every term is classified** as directly comparable, comparable with caveats, or not comparable. A term that is missing on either side is reported as missing, never guessed.
 - **Verdicts carry their reasoning and evidence.** Each favourable/unfavourable/similar verdict states why, and names the pages it was read from. Currencies are never converted, and free-text clauses are shown side by side without a verdict.
+
+### Outcomes and vendor performance (Phase 4)
+- **Record what actually happened.** For any ended agreement: on time, in budget, quality (1-5), would you use them again, actual spend, and a list of specific issues by category and severity.
+- **Outcomes are facts you enter, never inferences.** Nothing here reads contract text or AI output.
+- **Vendor performance is derived, never stored.** There is no vendor score column; every figure is computed on demand by joining outcomes through the vendor, over the agreements you can see.
+- **Small samples are said to be small.** Below 3 recorded outcomes a rate is reported as *insufficient data* instead of a percentage, and every figure states the sample it came from.
+- **A vendor with no outcomes is described, not scored**: the page says so rather than guessing from their contracts.
+- Proposals can never carry an outcome, enforced in the service layer and by a database constraint.
+- The dashboard shows outcome *coverage* (how many ended agreements have been reviewed), not a performance score.
 
 ### Security & Access
 - Authentication with salted PBKDF2 hashing, login throttling and session-only browser credentials.
@@ -70,7 +80,7 @@ DealWise/
 │   │   │   ├── services/         # contracts, vendors, lifecycle, metrics, storage, evaluation
 │   │   │   ├── intelligence/     # ingestion, extraction, risks, Q&A, comparison
 │   │   │   ├── security/, ui/, devtools/
-│   │   └── tests/                # 342 tests
+│   │   └── tests/                # 392 tests
 │   ├── kotaemon/                 # upstream framework (retained)
 │   └── ktem/                     # upstream Gradio application framework (retained)
 ├── DEALWISE_AUDIT.md             # architecture, security review, resolved/outstanding issues
@@ -131,7 +141,7 @@ Optional: `python -m dealwise.devtools.seed_demo` adds labelled demo contracts (
 | 1 | Foundation: repository, vendors, dashboard, lifecycle, access control | Implemented and stabilised |
 | 2 | Contract intelligence: ingestion, extraction with provenance, risks, cited Q&A | Core implemented |
 | 3 | Deal evaluation: compare a proposal with historical contracts | Implemented |
-| 4 | Historical outcomes and vendor performance from recorded outcomes | Planned |
+| 4 | Historical outcomes and vendor performance from recorded outcomes | Implemented |
 | 5 | Evidence-backed decision support and reporting | Planned |
 
 ## Important Notes

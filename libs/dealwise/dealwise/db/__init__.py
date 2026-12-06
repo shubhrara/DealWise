@@ -5,7 +5,7 @@ from sqlmodel import SQLModel
 
 from .models import (
     DW_MODELS, AuditLog, Contract, ContractDocument, DocumentPage, ExtractedField,
-    ExtractionRun, RiskFlag, Vendor, VendorAlias,
+    ExtractionRun, Outcome, OutcomeIssue, RiskFlag, Vendor, VendorAlias,
 )  # fmt: skip
 
 __all__ = [
@@ -18,6 +18,8 @@ __all__ = [
     "ExtractionRun",
     "ExtractedField",
     "RiskFlag",
+    "Outcome",
+    "OutcomeIssue",
     "init_db",
     "ensure_columns",
     "get_engine",

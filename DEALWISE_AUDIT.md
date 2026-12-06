@@ -426,14 +426,52 @@ Nine bugs were found and fixed this way, each now covered by a regression test i
 signing date rather than the commencement date on half the corpus, and line-wrapped clauses
 matched nothing at all.
 
-## 17. Outstanding issues and next steps
+## 17. Phase 4 implementation: outcomes and vendor performance [R4]
+
+Implemented in `db/models.py` (`dw_outcome`, `dw_outcome_issue`), `services/outcomes.py` and
+the **Outcomes** tab.
+
+**Outcomes are user-entered.** `OutcomeService` reads no contract text, no extracted field and
+no AI output. One outcome per contract (unique constraint), recording status
+(completed / terminated early / ongoing), on-time, in-budget, quality 1-5, would-use-again,
+actual spend with its currency, end date, notes, and any number of issues categorised
+(delivery, quality, support, billing, compliance, security, communication) and graded
+low / medium / high.
+
+**[R4] Historical only, twice over.** `record()` refuses a proposal with a clear message, and
+`dw_outcome` carries a `CHECK (contract_role = 'historical')` constraint as the backstop. The
+role is re-read from the contract on every write so it cannot drift. A test bypasses the
+service and asserts the database rejects the row.
+
+**Vendor performance is derived, never stored.** There is no score column anywhere; a test
+asserts `dw_vendor` has no `score`/`rating`/`performance` column. `vendor_performance()`
+computes every figure on demand by joining outcomes through `vendor_id`, filtered by
+`visible_clause`, so two users with different visibility legitimately see different numbers.
+
+**Small samples are reported as such.** Every rate is a `Rate(yes, n)` that refuses to produce
+a percentage below `MIN_OUTCOME_SAMPLE` (3) and returns "insufficient data" with the sample
+size instead. Average quality behaves the same way. `coverage_note` states what the figures
+cover, what they exclude, and — when there are no outcomes at all — that performance is never
+inferred from contract text.
+
+**Currencies are never summed across**, as everywhere else: actual spend is grouped by currency.
+
+**Dashboard.** A new tile shows outcome *coverage* (ended agreements that have been reviewed)
+and a breakdown of recorded issues by severity. It is deliberately a coverage figure, not a
+score.
+
+Covered by 50 tests (`test_outcomes.py`, `test_outcomes_ui.py`) plus 8 end-to-end checks over
+the real-document corpus: the database constraint, cross-user isolation, the insufficient-data
+rule, currency separation, derived-not-cached behaviour, and proposals never being reviewable.
+
+## 18. Outstanding issues and next steps
 
 | Area | Issue | Plan |
 |---|---|---|
 | OCR | Scanned documents are detected, not read | Plug an engine into `OcrBackend` (Tesseract, or Kotaemon's Azure/Adobe readers) |
 | AI mode | Implemented against a fake model in tests and checked with a local stub only; never run against a live provider | Run with a real key/Ollama and measure extraction accuracy on a labelled set |
 | Extraction accuracy | **Benchmarked** (section 17): 100% on a 12-document labelled corpus, 97% measured on documents the rules had never seen. Corpus is synthetic-but-realistic, not real customer contracts | Re-measure on real contracts once available; extend the corpus to non-English drafting |
-| Review UI | Accept/reject/correct exists in the service layer only | Add a review column/action to the fields table |
+| Review UI | **Done**: accept / reject / correct in the Contract Intelligence tab | — |
 | Retrieval | Lexical (BM25) only, one contract at a time | Phase 3: reuse Kotaemon embeddings for cross-contract similarity, scoped by `doc_ids` and visibility |
 | Storage | Document text and files are unencrypted at rest | Optional encryption / documented host hardening |
 | Upstream `print()` calls | Can log retrieved text in the inherited Chat path | Inherited workspace is hidden; route through the redacting logger before enabling AI over contract text in that path |

@@ -9,8 +9,10 @@ from decimal import Decimal
 from typing import Optional
 
 from dealwise.constants import ROLE_HISTORICAL
+from dealwise.db.models import Outcome, OutcomeIssue
 from dealwise.security.context import UserContext
 from dealwise.services.contracts import ContractService, ContractView
+from sqlmodel import Session, select
 
 DEADLINE_HORIZON_DAYS = 90
 
@@ -43,6 +45,17 @@ class DashboardMetrics:
     missing_end_date: int = 0
     scheduled: int = 0  # revisions/renewals/amendments not yet in force (not counted)
     unapplied_amendments: int = 0  # amendments with no effective date (not applied)
+    # Phase 4: how much of the portfolio has a recorded outcome. Coverage is a fact about
+    # the records, not a judgement about any vendor.
+    outcomes_recorded: int = 0
+    outcomes_possible: int = 0  # ended agreements, i.e. the ones worth reviewing
+    issues_by_severity: dict = field(default_factory=dict)
+
+    @property
+    def outcome_coverage_pct(self) -> Optional[int]:
+        if not self.outcomes_possible:
+            return None
+        return round(100 * self.outcomes_recorded / self.outcomes_possible)
 
 
 def compute_dashboard(engine, user: UserContext, today: date | None = None, storage_root=None) -> DashboardMetrics:
@@ -105,4 +118,21 @@ def compute_dashboard(engine, user: UserContext, today: date | None = None, stor
                 )
     m.deadlines.sort(key=lambda d: (d.on, d.kind))
     m.recent = sorted(all_docs, key=lambda v: v.c.created_at, reverse=True)[:5]
+
+    # Outcome coverage, over the same visible, historical set the rest of the dashboard uses.
+    visible_ids = {v.id for v in agreements}
+    with Session(engine) as session:
+        rows = [r for r in session.exec(select(Outcome)).all() if r.contract_id in visible_ids]
+        issues = [i for i in session.exec(select(OutcomeIssue)).all()
+                  if i.contract_id in visible_ids]
+    m.outcomes_recorded = len(rows)
+    m.outcomes_possible = sum(
+        1 for v in agreements
+        if v.effective_status in ("expired", "terminated")
+        or (v.effective_end_date is not None and v.effective_end_date < today)
+    )
+    sev: dict[str, int] = {}
+    for i in issues:
+        sev[i.severity] = sev.get(i.severity, 0) + 1
+    m.issues_by_severity = sev
     return m
