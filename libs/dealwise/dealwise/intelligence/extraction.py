@@ -8,7 +8,7 @@ from datetime import datetime
 from dealwise.db.models import ContractDocument, ExtractedField, ExtractionRun, RiskFlag, Vendor, utcnow
 from dealwise.intelligence import extract_llm, risks
 from dealwise.intelligence.base import IntelligenceBase
-from dealwise.intelligence.evidence import Page, locate
+from dealwise.intelligence.evidence import Page, locate, strip_running_headers
 from dealwise.intelligence.extract_rules import Candidate, run_rules
 from dealwise.intelligence.schema import (
     FIELD_SPECS, SPEC_BY_KEY, STATUS_EVIDENCE, STATUS_NO_EVIDENCE, STATUS_NOT_FOUND, display, validate_value,
@@ -76,6 +76,9 @@ class ExtractionService(IntelligenceBase):
             session.flush()
             notes: list[str] = []
 
+            # Running headers and footers repeat on every page and otherwise land in the
+            # middle of extracted clause text, polluting the evidence shown to the user.
+            pages = strip_running_headers(pages)
             candidates = run_rules(pages, vendor_name)
             if mode == "ai":
                 have = {x.field_key for x in candidates}

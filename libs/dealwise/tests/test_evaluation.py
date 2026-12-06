@@ -273,3 +273,111 @@ def test_build_report_picks_the_first_reference_that_states_a_term():
     term = next(t for c in report.categories for t in c.terms if t.field_key == "notice_period_days")
     assert term.reference.contract_id == "r2"  # r1 had nothing to compare
     assert term.verdict == "favourable"
+
+
+# ---------------------------------------------------------------- annualising and mutuality --
+def _fv(value, disp, locator="p. 1", excerpt="x" * 20):
+    class FV:
+        pass
+    f = FV()
+    f.value, f.display_value, f.locator, f.excerpt = value, disp, locator, excerpt
+    f.review_status, f.corrected_value, f.is_fact = "unreviewed", None, True
+    return f
+
+
+def _money_fields(amount, currency, start, end, termination=None):
+    out = {"contract_value": _fv({"amount": amount, "currency": currency},
+                                 f"{currency} {amount}"),
+           "effective_date": _fv(start, start), "expiry_date": _fv(end, end)}
+    if termination:
+        out["termination_clauses"] = _fv(termination, termination)
+    return out
+
+
+def test_money_is_compared_per_year_when_the_terms_differ():
+    """A 3-year deal and a 1-year deal cannot be judged on their headline totals."""
+    from dealwise.intelligence.comparison import ReferenceContract
+
+    # 600,000 over 3 years = 200,000/yr; 250,000 over 1 year = 250,000/yr -> cheaper per year
+    prop = _money_fields("600000", "USD", "2026-01-01", "2028-12-31")
+    ref = _money_fields("250000", "USD", "2024-01-01", "2024-12-31")
+    report = build_report("p", "Prop", prop, [ReferenceContract("r", "Ref", "V")], {"r": ref})
+    t = next(x for c in report.categories for x in c.terms if x.field_key == "contract_value")
+    assert t.verdict == "favourable"          # cheaper per year despite the bigger total
+    assert "annualised cost" in t.reason
+    assert "terms differ" in t.caveat
+
+
+def test_money_uses_totals_when_both_terms_are_the_same_length():
+    from dealwise.intelligence.comparison import ReferenceContract
+
+    prop = _money_fields("624000", "USD", "2026-05-01", "2029-04-30")
+    ref = _money_fields("480000", "USD", "2023-05-01", "2026-04-30")
+    report = build_report("p", "Prop", prop, [ReferenceContract("r", "Ref", "V")], {"r": ref})
+    t = next(x for c in report.categories for x in c.terms if x.field_key == "contract_value")
+    assert t.verdict == "unfavourable" and "total contract value" in t.reason
+    assert "comparable term" in t.caveat
+
+
+def test_notice_verdict_states_that_both_rights_are_mutual():
+    from dealwise.intelligence.comparison import ReferenceContract
+
+    mutual = "Either Party may terminate this Agreement for convenience upon notice."
+    prop = {"notice_period_days": _fv(120, "120 days"),
+            "termination_clauses": _fv(mutual, mutual)}
+    ref = {"notice_period_days": _fv(60, "60 days"),
+           "termination_clauses": _fv(mutual, mutual)}
+    report = build_report("p", "Prop", prop, [ReferenceContract("r", "Ref", "V")], {"r": ref})
+    t = next(x for c in report.categories for x in c.terms if x.field_key == "notice_period_days")
+    assert t.verdict == "unfavourable" and "like for like" in t.caveat
+
+
+def test_one_sided_termination_right_gets_no_notice_verdict():
+    """A longer notice does not simply favour one side when only one party may terminate."""
+    from dealwise.intelligence.comparison import ReferenceContract
+
+    one_sided = "The Supplier may terminate this Agreement upon written notice to the Customer."
+    mutual = "Either Party may terminate this Agreement for convenience upon notice."
+    prop = {"notice_period_days": _fv(120, "120 days"),
+            "termination_clauses": _fv(one_sided, one_sided)}
+    ref = {"notice_period_days": _fv(60, "60 days"),
+           "termination_clauses": _fv(mutual, mutual)}
+    report = build_report("p", "Prop", prop, [ReferenceContract("r", "Ref", "V")], {"r": ref})
+    t = next(x for c in report.categories for x in c.terms if x.field_key == "notice_period_days")
+    assert t.verdict is None and t.comparability == "caveat"
+    assert "one party only" in t.caveat
+
+
+def test_running_headers_are_stripped_from_evidence():
+    """A page header must not end up inside a quoted clause."""
+    from dealwise.intelligence.evidence import Page, strip_running_headers
+
+    def body(page):  # real pages carry different text; only the furniture repeats
+        return "\n".join(f"{page}.{n} CLAUSE {page}-{n}. Sentence {page}-{n} must survive."
+                         for n in range(1, 12))
+
+    pages = [Page(i, i, f"p. {i}",
+                  f"Master Services Agreement\nCONFIDENTIAL\nMSA-2023-0417\nPage {i}\n"
+                  f"{body(i)}\nReal body text for page {i} that must survive.")
+             for i in (1, 2, 3)]
+    out = strip_running_headers(pages)
+    for i, pg in zip((1, 2, 3), out):
+        assert "CONFIDENTIAL" not in pg.text and "MSA-2023-0417" not in pg.text
+        assert f"Real body text for page {i} that must survive." in pg.text
+        assert f"CLAUSE {i}-5" in pg.text  # the body is untouched
+        assert len(pg.text) == len(pages[i - 1].text)  # offsets must stay valid
+
+
+def test_a_page_that_would_lose_too_much_is_left_alone():
+    """Losing real clauses is worse than leaving a header in: the valve must hold."""
+    from dealwise.intelligence.evidence import Page, strip_running_headers
+
+    # every line repeats and sits in the edge window, so stripping would erase the page
+    pages = [Page(i, i, f"p. {i}", "1. TERM\nThe Agreement commences on May 1, 2023.\n"
+                                   "The Supplier shall provide the Services with due care.")
+             for i in (1, 2, 3)]
+    out = strip_running_headers(pages)
+    assert out[0].text == pages[0].text  # untouched
+    assert "due care" in out[0].text
+
+
